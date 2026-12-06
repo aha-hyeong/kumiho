@@ -416,6 +416,37 @@ describe("SeriesCard audiobook bootstrap guard", () => {
     expect(screen.queryByText("series.unit.chapter_count")).toBeNull();
   });
 
+  const chapterProgressSeries = {
+    id: "series-chapter-progress",
+    library_id: "library-1",
+    title: "챕터 진행률 시리즈",
+    display_unit: "chapter" as const,
+    volume_count: 85,
+    chapter_count: 85,
+    // 페이지 기준으로는 3358 / 4892 = 68%
+    total_page_count: 4892,
+    read_page_count: 3358,
+    // 69개 완독 + 읽는 중인 챕터 97.6%
+    read_chapter_units: 69.976,
+    path: "/books/series",
+    created_at: "2026-03-21T00:00:00Z",
+    updated_at: "2026-03-21T00:00:00Z",
+  };
+
+  it("시리즈 카드는 페이지 수가 아니라 챕터 수 기준으로 진행률을 표시한다", () => {
+    render(<SeriesCard type="series" item={chapterProgressSeries} progressStyle="overlay" />);
+
+    expect(screen.getByText("82%")).toBeInTheDocument();
+    expect(screen.queryByText("68%")).toBeNull();
+  });
+
+  it("오디오북 시리즈 카드는 재생 시간 기준 진행률을 유지한다", () => {
+    render(
+      <SeriesCard type="series" item={{ ...chapterProgressSeries, library_type: "audiobook" }} progressStyle="overlay" />,
+    );
+
+    expect(screen.getByText("68%")).toBeInTheDocument();
+  });
 });
 
 describe("SeriesCard navigateTo", () => {

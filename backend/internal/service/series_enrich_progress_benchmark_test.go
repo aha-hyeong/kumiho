@@ -44,10 +44,10 @@ func BenchmarkReadProgressAggregation(b *testing.B) {
 		b.Fatal(commitErr)
 	}
 	repo := repository.NewSeriesRepository()
-	scalar := func() (map[string]int, error) {
-		values := make(map[string]int, len(ids))
+	scalar := func() (map[string]repository.SeriesReadProgress, error) {
+		values := make(map[string]repository.SeriesReadProgress, len(ids))
 		for _, id := range ids {
-			value, readErr := repo.GetReadProgressUnits(nil, "list-reader", id)
+			value, readErr := repo.GetReadProgress(nil, "list-reader", id)
 			if readErr != nil {
 				return nil, readErr
 			}
@@ -55,7 +55,9 @@ func BenchmarkReadProgressAggregation(b *testing.B) {
 		}
 		return values, nil
 	}
-	batch := func() (map[string]int, error) { return repo.GetReadProgressUnitsBatch(nil, "list-reader", ids) }
+	batch := func() (map[string]repository.SeriesReadProgress, error) {
+		return repo.GetReadProgressBatch(nil, "list-reader", ids)
+	}
 	want, err := scalar()
 	if err != nil {
 		b.Fatal(err)
@@ -71,7 +73,7 @@ func BenchmarkReadProgressAggregation(b *testing.B) {
 	}
 	for _, tc := range []struct {
 		name string
-		run  func() (map[string]int, error)
+		run  func() (map[string]repository.SeriesReadProgress, error)
 	}{{"scalar", scalar}, {"batch", batch}} {
 		b.Run(tc.name, func(b *testing.B) {
 			if _, err := tc.run(); err != nil {

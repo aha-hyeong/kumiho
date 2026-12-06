@@ -46,6 +46,8 @@ export interface Series {
   read_page_count?: number;
   volume_count?: number;
   chapter_count?: number;
+  /** 챕터마다 같은 비중으로 더한 읽은 분량 (완독 1, 읽는 중이면 진행 비율) */
+  read_chapter_units?: number;
   created_at: string;
   updated_at: string;
   last_content_updated_at?: string;
@@ -158,6 +160,8 @@ export interface SeriesProgressSummary {
   total_pages?: number;
   /** 시리즈에서 읽은 전체 페이지 수 */
   read_pages?: number;
+  /** 챕터마다 같은 비중으로 더한 읽은 분량 (완독 1, 읽는 중이면 진행 비율) */
+  read_chapters?: number;
   /** 오디오북 전체 재생 시간 (초) */
   total_duration?: number;
   /** 오디오북 들은 시간 (초) */

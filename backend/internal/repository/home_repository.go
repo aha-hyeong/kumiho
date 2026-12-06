@@ -16,7 +16,9 @@ type HomeMetrics struct {
 	ReadPageCount  int
 	VolumeCount    int
 	ChapterCount   int
-	DisplayUnit    string
+	// ReadChapterUnits counts each chapter equally: 1 when completed, the read ratio while in progress.
+	ReadChapterUnits float64
+	DisplayUnit      string
 }
 
 func homePlaceholders(n int) string { return strings.TrimSuffix(strings.Repeat("?,", n), ",") }
@@ -93,7 +95,7 @@ func (r *SeriesRepository) FindHomeLikedIDs(q database.Queryer, userID string, a
 }
 
 // GetHomeMetrics reads selected series only; the number of queries is bounded by chunks,
-// not by the number of cards. The progress expressions mirror GetReadProgressUnits.
+// not by the number of cards. The progress expressions mirror GetReadProgress.
 func (r *SeriesRepository) GetHomeMetrics(q database.Queryer, userID string, ids []string) (map[string]HomeMetrics, error) {
 	result := make(map[string]HomeMetrics, len(ids))
 	if len(ids) == 0 {
@@ -134,22 +136,30 @@ func (r *SeriesRepository) GetHomeMetrics(q database.Queryer, userID string, ids
 		}
 		rows.Close()
 
-		chapterQuery := fmt.Sprintf(`SELECT v.series_id,COUNT(*),
-   COALESCE(SUM(CASE WHEN c.duration>0 THEN c.duration WHEN c.page_count>0 THEN c.page_count WHEN c.total_positions>0 THEN c.total_positions ELSE 0 END),0),
-   COALESCE(SUM(CASE WHEN cc.chapter_id IS NOT NULL THEN
-     CASE WHEN c.duration>0 THEN c.duration WHEN c.page_count>0 THEN c.page_count WHEN c.total_positions>0 THEN c.total_positions ELSE 0 END
-    WHEN rp.chapter_id IS NOT NULL THEN
-     (CASE WHEN c.duration>0 THEN c.duration WHEN c.page_count>0 THEN c.page_count WHEN c.total_positions>0 THEN c.total_positions ELSE 0 END)
-     * (CASE WHEN c.has_audio=1 AND COALESCE(NULLIF(rp.duration,0),CASE WHEN c.duration>0 THEN c.duration WHEN c.page_count>0 THEN c.page_count WHEN c.total_positions>0 THEN c.total_positions ELSE 0 END)>0 THEN
-          MIN(1.0,MAX(0.0,COALESCE(rp.current_time,0.0)/COALESCE(NULLIF(rp.duration,0),CASE WHEN c.duration>0 THEN c.duration WHEN c.page_count>0 THEN c.page_count WHEN c.total_positions>0 THEN c.total_positions ELSE 0 END)))
-       WHEN rp.current_cfi IS NOT NULL AND rp.current_cfi<>'' THEN MIN(1.0,MAX(0.0,rp.progress_percent/100.0))
-       WHEN rp.total_pages>0 THEN MIN(1.0,MAX(0.0,CAST(rp.current_page AS REAL)/CAST(rp.total_pages AS REAL)))
-       ELSE MIN(1.0,MAX(0.0,rp.progress_percent/100.0)) END)
-    ELSE 0 END),0)
-   FROM volumes v JOIN chapters c ON c.volume_id=v.id
-   LEFT JOIN chapter_completions cc ON cc.chapter_id=c.id AND cc.user_id=?
-   LEFT JOIN reading_progress rp ON rp.chapter_id=c.id AND rp.user_id=? AND rp.series_id=v.series_id
-   WHERE v.series_id IN (%s) GROUP BY v.series_id`, placeholders)
+		// Per chapter: unit_total is the capacity weight, ratio is how much of it was read
+		// (1 for a completed chapter). Read units weight ratio by capacity; read chapters
+		// count every chapter equally.
+		chapterQuery := fmt.Sprintf(`SELECT series_id,COUNT(*),COALESCE(SUM(unit_total),0),
+   COALESCE(SUM(unit_total*ratio),0),COALESCE(SUM(ratio),0)
+   FROM (SELECT series_id,unit_total,
+     CASE WHEN completed_id IS NOT NULL THEN 1.0
+      WHEN progress_id IS NOT NULL THEN
+       (CASE WHEN has_audio=1 AND COALESCE(NULLIF(rp_duration,0),unit_total)>0 THEN
+            MIN(1.0,MAX(0.0,COALESCE(rp_current_time,0.0)/COALESCE(NULLIF(rp_duration,0),unit_total)))
+         WHEN rp_current_cfi IS NOT NULL AND rp_current_cfi<>'' THEN MIN(1.0,MAX(0.0,rp_progress_percent/100.0))
+         WHEN rp_total_pages>0 THEN MIN(1.0,MAX(0.0,CAST(rp_current_page AS REAL)/CAST(rp_total_pages AS REAL)))
+         ELSE MIN(1.0,MAX(0.0,rp_progress_percent/100.0)) END)
+      ELSE 0.0 END AS ratio
+     FROM (SELECT v.series_id,c.has_audio,
+        CASE WHEN c.duration>0 THEN c.duration WHEN c.page_count>0 THEN c.page_count WHEN c.total_positions>0 THEN c.total_positions ELSE 0 END AS unit_total,
+        cc.chapter_id AS completed_id,rp.chapter_id AS progress_id,rp.duration AS rp_duration,
+        rp.current_time AS rp_current_time,rp.current_cfi AS rp_current_cfi,rp.progress_percent AS rp_progress_percent,
+        rp.total_pages AS rp_total_pages,rp.current_page AS rp_current_page
+       FROM volumes v JOIN chapters c ON c.volume_id=v.id
+       LEFT JOIN chapter_completions cc ON cc.chapter_id=c.id AND cc.user_id=?
+       LEFT JOIN reading_progress rp ON rp.chapter_id=c.id AND rp.user_id=? AND rp.series_id=v.series_id
+       WHERE v.series_id IN (%s)))
+   GROUP BY series_id`, placeholders)
 		queryArgs := append([]any{userID, userID}, args...)
 		rows, err = q.Query(chapterQuery, queryArgs...)
 		if err != nil {
@@ -158,8 +168,8 @@ func (r *SeriesRepository) GetHomeMetrics(q database.Queryer, userID string, ids
 		for rows.Next() {
 			var id string
 			var count int
-			var total, read float64
-			if err = rows.Scan(&id, &count, &total, &read); err != nil {
+			var total, read, readChapters float64
+			if err = rows.Scan(&id, &count, &total, &read, &readChapters); err != nil {
 				rows.Close()
 				return nil, err
 			}
@@ -170,6 +180,9 @@ func (r *SeriesRepository) GetHomeMetrics(q database.Queryer, userID string, ids
 			}
 			if !math.IsNaN(read) && !math.IsInf(read, 0) && read >= 0 {
 				m.ReadPageCount = int(math.Round(read))
+			}
+			if !math.IsNaN(readChapters) && !math.IsInf(readChapters, 0) && readChapters > 0 {
+				m.ReadChapterUnits = readChapters
 			}
 			result[id] = m
 		}
