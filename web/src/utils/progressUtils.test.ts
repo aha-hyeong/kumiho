@@ -172,6 +172,27 @@ describe("Progress Utilities", () => {
       expect(result.label).toBe("82% (69 / 85)");
     });
 
+    it("should keep audiobook series off chapter progress when the duration summary is missing", () => {
+      const result = calculateProgressDisplay({
+        type: "series",
+        series: { ...mockSeries, library_type: "audiobook", total_page_count: 1000, read_page_count: 200 },
+        summary: {
+          current_volume_number: 1,
+          total_volumes: 2,
+          current_chapter_number: 0,
+          total_chapters: 2,
+          total_pages: 1000,
+          read_pages: 200,
+          read_chapters: 1,
+          total_duration: 0,
+        },
+        preferPercentLabel: true,
+        t: mockT,
+      });
+      expect(result.percent).toBe(20);
+      expect(result.label).toBe("20%");
+    });
+
     it("should return not read label if no progress", () => {
       const result = calculateProgressDisplay({ type: "series", series: mockSeries, t: mockT });
       expect(result.percent).toBe(0);

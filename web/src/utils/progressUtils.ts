@@ -57,9 +57,13 @@ export function calculateProgressDisplay(params: {
     return { percent, label };
   }
 
-  // 시리즈 전체 진행률은 챕터 수 기준 (오디오북은 위에서 재생 시간 기준으로 처리)
+  // 시리즈 전체 진행률은 챕터 수 기준. 오디오북은 재생 시간 정보가 없어도 시리즈 카드와 같은
+  // 기존 가중치 기준으로 대체한다.
   const seriesChapterProgress =
-    !isVolumeType && typeof summary?.read_chapters === "number" && summary.total_chapters > 0
+    !isVolumeType &&
+    !isAudiobook &&
+    typeof summary?.read_chapters === "number" &&
+    summary.total_chapters > 0
       ? { read: summary.read_chapters, total: summary.total_chapters }
       : null;
 
