@@ -876,12 +876,20 @@ func (r *SeriesRepository) GetTotalProgressUnits(db database.Queryer, seriesID s
 	return int(math.Round(total)), nil
 }
 
-// GetReadProgressUnits 시리즈 진행률 표시용 완료량 조회
+// SeriesReadProgress 시리즈에서 읽은 분량.
+// Units는 용량(페이지·위치·재생 시간) 가중 합계로 GetTotalProgressUnits와 짝을 이루고,
+// Chapters는 챕터마다 같은 비중(완독 1, 읽는 중이면 진행 비율)으로 더한 값이라 챕터 수와 짝을 이룬다.
+type SeriesReadProgress struct {
+	Units    int
+	Chapters float64
+}
+
+// GetReadProgress 시리즈 진행률 표시용 완료량 조회
 // - 완독 챕터: 해당 챕터 총량을 100% 반영
 // - 미완독 챕터: EPUB/CFI는 progress_percent, 일반 파일은 current_page/total_pages 비율만큼 반영
-func (r *SeriesRepository) GetReadProgressUnits(db database.Queryer, userID, seriesID string) (int, error) {
+func (r *SeriesRepository) GetReadProgress(db database.Queryer, userID, seriesID string) (SeriesReadProgress, error) {
 	db = database.GetQueryer(db)
-	var read float64
+	var read, chapters float64
 	err := db.QueryRow(
 		`WITH chapter_units AS (
 			SELECT
@@ -898,41 +906,47 @@ func (r *SeriesRepository) GetReadProgressUnits(db database.Queryer, userID, ser
 			WHERE v.series_id = ?
 		),
 		completed_units AS (
-			SELECT COALESCE(SUM(cu.unit_total), 0) AS value
+			SELECT COALESCE(SUM(cu.unit_total), 0) AS value, COUNT(*) AS chapters
 			FROM chapter_units cu
 			JOIN chapter_completions cc ON cc.chapter_id = cu.chapter_id
 			WHERE cc.user_id = ?
 		),
-		inprogress_units AS (
-			SELECT COALESCE(SUM(
-				cu.unit_total * (
-					CASE
-						WHEN cu.has_audio = 1 AND COALESCE(NULLIF(rp.duration, 0), cu.unit_total) > 0 THEN
-							MIN(1.0, MAX(0.0, COALESCE(rp.current_time, 0.0) / COALESCE(NULLIF(rp.duration, 0), cu.unit_total)))
-						WHEN rp.current_cfi IS NOT NULL AND rp.current_cfi <> '' THEN MIN(1.0, MAX(0.0, rp.progress_percent / 100.0))
-						WHEN rp.total_pages > 0 THEN MIN(1.0, MAX(0.0, CAST(rp.current_page AS REAL) / CAST(rp.total_pages AS REAL)))
-						ELSE MIN(1.0, MAX(0.0, rp.progress_percent / 100.0))
-					END
-				)
-			), 0) AS value
+		inprogress_ratios AS (
+			SELECT cu.unit_total AS unit_total,
+				CASE
+					WHEN cu.has_audio = 1 AND COALESCE(NULLIF(rp.duration, 0), cu.unit_total) > 0 THEN
+						MIN(1.0, MAX(0.0, COALESCE(rp.current_time, 0.0) / COALESCE(NULLIF(rp.duration, 0), cu.unit_total)))
+					WHEN rp.current_cfi IS NOT NULL AND rp.current_cfi <> '' THEN MIN(1.0, MAX(0.0, rp.progress_percent / 100.0))
+					WHEN rp.total_pages > 0 THEN MIN(1.0, MAX(0.0, CAST(rp.current_page AS REAL) / CAST(rp.total_pages AS REAL)))
+					ELSE MIN(1.0, MAX(0.0, rp.progress_percent / 100.0))
+				END AS ratio
 			FROM chapter_units cu
 			JOIN reading_progress rp ON rp.chapter_id = cu.chapter_id
 			LEFT JOIN chapter_completions cc ON cc.chapter_id = cu.chapter_id AND cc.user_id = rp.user_id
 			WHERE rp.user_id = ?
 			  AND rp.series_id = ?
 			  AND cc.chapter_id IS NULL
+		),
+		inprogress_units AS (
+			SELECT COALESCE(SUM(unit_total * ratio), 0) AS value, COALESCE(SUM(ratio), 0) AS chapters
+			FROM inprogress_ratios
 		)
-		SELECT completed_units.value + inprogress_units.value
+		SELECT completed_units.value + inprogress_units.value,
+			completed_units.chapters + inprogress_units.chapters
 		FROM completed_units, inprogress_units`,
 		seriesID, userID, userID, seriesID,
-	).Scan(&read)
+	).Scan(&read, &chapters)
 	if err != nil {
-		return 0, err
+		return SeriesReadProgress{}, err
 	}
 	if read < 0 {
-		return 0, nil
+		read = 0
 	}
-	return int(math.Round(read)), nil
+	result := SeriesReadProgress{Units: int(math.Round(read))}
+	if chapters > 0 && !math.IsNaN(chapters) && !math.IsInf(chapters, 0) {
+		result.Chapters = chapters
+	}
+	return result, nil
 }
 
 // Search 검색어로 시리즈 조회

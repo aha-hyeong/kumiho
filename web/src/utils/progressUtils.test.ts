@@ -153,6 +153,25 @@ describe("Progress Utilities", () => {
       expect(result.label).toBe("33%");
     });
 
+    it("should calculate series percent by chapters when the summary has read chapters", () => {
+      const result = calculateProgressDisplay({
+        type: "series",
+        series: { ...mockSeries, total_page_count: 4892, read_page_count: 3358 },
+        summary: {
+          current_volume_number: 69,
+          total_volumes: 85,
+          current_chapter_number: 0,
+          total_chapters: 85,
+          total_pages: 4892,
+          read_pages: 3358,
+          read_chapters: 69.976,
+        },
+        t: mockT,
+      });
+      expect(Math.floor(result.percent)).toBe(82);
+      expect(result.label).toBe("82% (69 / 85)");
+    });
+
     it("should return not read label if no progress", () => {
       const result = calculateProgressDisplay({ type: "series", series: mockSeries, t: mockT });
       expect(result.percent).toBe(0);

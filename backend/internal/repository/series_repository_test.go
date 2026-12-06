@@ -155,12 +155,12 @@ func TestProgressAggregationUsesFixedPageTotalForNormalText(t *testing.T) {
 		t.Fatalf("total units = %d, want 100", total)
 	}
 
-	read, err := seriesRepo.GetReadProgressUnits(nil, "user-1", "txt-normal")
+	read, err := seriesRepo.GetReadProgress(nil, "user-1", "txt-normal")
 	if err != nil {
-		t.Fatalf("GetReadProgressUnits() error = %v", err)
+		t.Fatalf("GetReadProgress() error = %v", err)
 	}
-	if read != 25 {
-		t.Fatalf("read units = %d, want 25", read)
+	if read.Units != 25 || read.Chapters != 0.25 {
+		t.Fatalf("read = %+v, want 25 units and 0.25 chapters", read)
 	}
 }
 
@@ -177,12 +177,12 @@ func TestProgressAggregationUsesPercentForCFIProgress(t *testing.T) {
 		t.Fatalf("total units = %d, want 100", total)
 	}
 
-	read, err := seriesRepo.GetReadProgressUnits(nil, "user-1", "txt-epub")
+	read, err := seriesRepo.GetReadProgress(nil, "user-1", "txt-epub")
 	if err != nil {
-		t.Fatalf("GetReadProgressUnits() error = %v", err)
+		t.Fatalf("GetReadProgress() error = %v", err)
 	}
-	if read != 75 {
-		t.Fatalf("read units = %d, want 75", read)
+	if read.Units != 75 || read.Chapters != 0.75 {
+		t.Fatalf("read = %+v, want 75 units and 0.75 chapters", read)
 	}
 
 	volumeRepo := NewVolumeRepository()

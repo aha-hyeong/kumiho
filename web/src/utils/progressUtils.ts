@@ -57,6 +57,12 @@ export function calculateProgressDisplay(params: {
     return { percent, label };
   }
 
+  // 시리즈 전체 진행률은 챕터 수 기준 (오디오북은 위에서 재생 시간 기준으로 처리)
+  const seriesChapterProgress =
+    !isVolumeType && typeof summary?.read_chapters === "number" && summary.total_chapters > 0
+      ? { read: summary.read_chapters, total: summary.total_chapters }
+      : null;
+
   // 1. 퍼센트 계산 로직
   let percent = 0;
   if (isVolumeType) {
@@ -75,7 +81,10 @@ export function calculateProgressDisplay(params: {
       }
     }
   } else {
-    if (summary?.total_pages && summary.total_pages > 0) {
+    if (seriesChapterProgress) {
+      // 시리즈 전체: 챕터마다 같은 비중으로 계산
+      percent = Math.min(100, Math.max(0, (seriesChapterProgress.read / seriesChapterProgress.total) * 100));
+    } else if (summary?.total_pages && summary.total_pages > 0) {
       percent = Math.min(100, Math.max(0, ((summary.read_pages || 0) / summary.total_pages) * 100));
     } else if (series.total_page_count && series.total_page_count > 0) {
       // 일반 시리즈: 전체 페이지 수 기반 합산 계산
@@ -106,7 +115,11 @@ export function calculateProgressDisplay(params: {
       }
     }
   } else {
-    if (summary?.total_pages && summary.total_pages > 0) {
+    if (seriesChapterProgress) {
+      const p = Math.floor(percent);
+      const read = Math.min(seriesChapterProgress.total, Math.floor(seriesChapterProgress.read));
+      label = preferPercentLabel ? `${p}%` : `${p}% (${read} / ${seriesChapterProgress.total})`;
+    } else if (summary?.total_pages && summary.total_pages > 0) {
       const p = Math.floor(((summary.read_pages || 0) / summary.total_pages) * 100);
       label = preferPercentLabel ? `${p}%` : `${p}% (${summary.read_pages || 0} / ${summary.total_pages} P)`;
     } else if (series.total_page_count && series.total_page_count > 0) {
