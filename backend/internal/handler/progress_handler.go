@@ -142,6 +142,7 @@ func (h *ProgressHandler) GetProgress(c *fiber.Ctx) error {
 		"total_chapters":         0,
 		"total_pages":            0,
 		"read_pages":             0,
+		"read_chapters":          0.0,
 	}
 
 	if series != nil {
@@ -153,12 +154,14 @@ func (h *ProgressHandler) GetProgress(c *fiber.Ctx) error {
 			progressSummary["total_pages"] = totalUnits
 		}
 
-		readUnits, readErr := h.seriesRepo.GetReadProgressUnits(nil, userID, seriesID)
+		read, readErr := h.seriesRepo.GetReadProgress(nil, userID, seriesID)
 		if readErr != nil {
 			log.Printf("Failed to calculate read progress units for series %s: %v", seriesID, readErr)
 			progressSummary["read_pages"] = series.ReadPageCount
+			progressSummary["read_chapters"] = series.ReadChapterUnits
 		} else {
-			progressSummary["read_pages"] = readUnits
+			progressSummary["read_pages"] = read.Units
+			progressSummary["read_chapters"] = read.Chapters
 		}
 	}
 

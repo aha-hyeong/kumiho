@@ -88,22 +88,23 @@ func TestHomeRecentSelectionAndBatchMetrics(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := metrics["newest"]
-	if got.VolumeCount != 2 || got.ChapterCount != 2 || got.TotalPageCount != 140 || got.ReadPageCount != 65 || got.DisplayUnit != "chapter" {
+	// c2 (40p) is completed and c1 (100p) is a quarter read: 65 pages, 1.25 chapters.
+	if got.VolumeCount != 2 || got.ChapterCount != 2 || got.TotalPageCount != 140 || got.ReadPageCount != 65 || got.ReadChapterUnits != 1.25 || got.DisplayUnit != "chapter" {
 		t.Fatalf("batch metrics: %+v", got)
 	}
 	legacyTotal, err := repo.GetTotalProgressUnits(nil, "newest")
 	if err != nil {
 		t.Fatal(err)
 	}
-	legacyRead, err := repo.GetReadProgressUnits(nil, "reader", "newest")
+	legacyRead, err := repo.GetReadProgress(nil, "reader", "newest")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.TotalPageCount != legacyTotal || got.ReadPageCount != legacyRead {
-		t.Fatalf("batch/legacy mismatch: batch=%+v legacy=%d/%d", got, legacyTotal, legacyRead)
+	if got.TotalPageCount != legacyTotal || got.ReadPageCount != legacyRead.Units || got.ReadChapterUnits != legacyRead.Chapters {
+		t.Fatalf("batch/legacy mismatch: batch=%+v legacy=%d/%+v", got, legacyTotal, legacyRead)
 	}
 	otherUser, err := repo.GetHomeMetrics(nil, "another-reader", []string{"newest"})
-	if err != nil || otherUser["newest"].ReadPageCount != 0 {
+	if err != nil || otherUser["newest"].ReadPageCount != 0 || otherUser["newest"].ReadChapterUnits != 0 {
 		t.Fatalf("other user progress leaked: %+v %v", otherUser, err)
 	}
 	if metrics["fallback"].TotalPageCount != 0 {

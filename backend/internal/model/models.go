@@ -81,6 +81,9 @@ type Series struct {
 	ReadPageCount  int `json:"read_page_count" db:"-"`
 	VolumeCount    int `json:"volume_count" db:"-"`
 	ChapterCount   int `json:"chapter_count" db:"-"`
+	// ReadChapterUnits 챕터마다 같은 비중으로 더한 읽은 분량 (완독 1, 읽는 중이면 진행 비율).
+	// ChapterCount와 나누면 시리즈 카드에 표시할 챕터 기준 진행률이 된다.
+	ReadChapterUnits float64 `json:"read_chapter_units" db:"-"`
 }
 
 // SeriesMetadata 시리즈 부가 메타데이터
