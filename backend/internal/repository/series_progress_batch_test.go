@@ -79,7 +79,7 @@ func TestReadProgressUnitsBatchMatchesSingle(t *testing.T) {
 	}
 	repo := NewSeriesRepository()
 	for _, user := range []string{"reader", "other", "absent"} {
-		got, err := repo.GetReadProgressUnitsBatch(nil, user, ids)
+		got, err := repo.GetReadProgressBatch(nil, user, ids)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -87,12 +87,12 @@ func TestReadProgressUnitsBatchMatchesSingle(t *testing.T) {
 			t.Fatalf("result contains %d series, want %d", len(got), len(uniqueIDs))
 		}
 		for id := range uniqueIDs {
-			want, err := repo.GetReadProgressUnits(nil, user, id)
+			want, err := repo.GetReadProgress(nil, user, id)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if read, ok := got[id]; !ok || read != want {
-				t.Errorf("user %s series %s: batch=%d present=%t scalar=%d", user, id, read, ok, want)
+			if read, ok := got[id]; !ok || read.Units != want.Units || math.Abs(read.Chapters-want.Chapters) > 1e-9 {
+				t.Errorf("user %s series %s: batch=%+v present=%t scalar=%+v", user, id, read, ok, want)
 			}
 		}
 	}
@@ -108,7 +108,7 @@ func TestReadProgressUnitsBatchMatchesSingle(t *testing.T) {
 func TestReadProgressBatchStartsFromUserRecords(t *testing.T) {
 	connectSeriesRepositoryTestDB(t)
 	q := &metricsPlanQueryer{Queryer: database.DB}
-	if _, err := NewSeriesRepository().GetReadProgressUnitsBatch(q, "reader", []string{"first"}); err != nil {
+	if _, err := NewSeriesRepository().GetReadProgressBatch(q, "reader", []string{"first"}); err != nil {
 		t.Fatal(err)
 	}
 	if len(q.plans) != 1 {

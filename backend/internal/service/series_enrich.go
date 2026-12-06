@@ -32,7 +32,7 @@ func NewSeriesEnrichService(
 type listPrefetch struct {
 	displayUnits    map[string]string
 	hasDisplayUnits bool
-	readProgress    map[string]int
+	readProgress    map[string]repository.SeriesReadProgress
 	metrics         map[string]repository.SeriesListMetrics
 	hasMetrics      bool
 }
@@ -65,7 +65,7 @@ func (svc *SeriesEnrichService) EnrichList(seriesList []model.Series, userID str
 
 	if userID != "" {
 		var readErr error
-		prefetch.readProgress, readErr = svc.seriesRepo.GetReadProgressUnitsBatch(nil, userID, ids)
+		prefetch.readProgress, readErr = svc.seriesRepo.GetReadProgressBatch(nil, userID, ids)
 		if readErr != nil {
 			log.Printf("batch read progress failed, falling back to per-series query: %v", readErr)
 		}
@@ -91,7 +91,7 @@ func (svc *SeriesEnrichService) EnrichHomeList(seriesList []model.Series, userID
 	for i := range seriesList {
 		s := &seriesList[i]
 		m := metrics[s.ID]
-		s.TotalPageCount, s.ReadPageCount = m.TotalPageCount, m.ReadPageCount
+		s.TotalPageCount, s.ReadPageCount, s.ReadChapterUnits = m.TotalPageCount, m.ReadPageCount, m.ReadChapterUnits
 		s.VolumeCount, s.ChapterCount, s.DisplayUnit = m.VolumeCount, m.ChapterCount, m.DisplayUnit
 		url := util.SeriesCardThumbnailURL(s)
 		s.ThumbnailURL = &url
@@ -137,14 +137,14 @@ func (svc *SeriesEnrichService) enrichSingle(s *model.Series, userID string, pre
 	}
 
 	if userID != "" {
-		if readPages, ok := prefetch.readProgress[s.ID]; ok {
-			s.ReadPageCount = readPages
+		if read, ok := prefetch.readProgress[s.ID]; ok {
+			s.ReadPageCount, s.ReadChapterUnits = read.Units, read.Chapters
 		} else {
-			readPages, err := svc.seriesRepo.GetReadProgressUnits(nil, userID, s.ID)
+			read, err := svc.seriesRepo.GetReadProgress(nil, userID, s.ID)
 			if err != nil {
 				log.Printf("failed to get read pages for user %s, series %s: %v", userID, s.ID, err)
 			} else {
-				s.ReadPageCount = readPages
+				s.ReadPageCount, s.ReadChapterUnits = read.Units, read.Chapters
 			}
 		}
 	}

@@ -103,6 +103,18 @@ export function SeriesCard({
   if (calculatedProgress === undefined && "progress_percent" in item && typeof item.progress_percent === "number") {
     calculatedProgress = item.progress_percent;
   }
+  // 시리즈 카드는 챕터마다 같은 비중으로 진행률을 낸다 (오디오북은 재생 시간 기준 유지).
+  // 볼륨 카드와 계속 읽기는 아래의 페이지 기준 계산을 그대로 쓴다.
+  if (
+    calculatedProgress === undefined &&
+    type === "series" &&
+    "read_chapter_units" in item &&
+    typeof item.read_chapter_units === "number" &&
+    item.library_type !== "audiobook" &&
+    item.chapter_count
+  ) {
+    calculatedProgress = (item.read_chapter_units / item.chapter_count) * 100;
+  }
   if (calculatedProgress === undefined && item.read_page_count !== undefined && item.total_page_count !== undefined) {
     if (item.total_page_count > 0) {
       calculatedProgress = (item.read_page_count / item.total_page_count) * 100;
