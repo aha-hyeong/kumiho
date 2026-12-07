@@ -417,6 +417,50 @@ describe("useVerticalScroll", () => {
         expect(mocks.navigateMock).not.toHaveBeenCalled();
       });
 
+      it("does not call onReachedSeriesEnd when the touch gesture is cancelled", async () => {
+        const onReachedSeriesEnd = vi.fn();
+        const { getHandler } = setup(onReachedSeriesEnd);
+        await act(async () => {});
+
+        await act(async () => {
+          getHandler<TouchEvent>("touchstart")({ touches: [{ clientY: 500 }] } as unknown as TouchEvent);
+        });
+        await act(async () => {
+          getHandler<TouchEvent>("touchmove")({
+            touches: [{ clientY: 300 }],
+            cancelable: true,
+            preventDefault: vi.fn(),
+          } as unknown as TouchEvent);
+        });
+        await act(async () => {
+          getHandler<TouchEvent>("touchcancel")({} as TouchEvent);
+        });
+
+        expect(onReachedSeriesEnd).not.toHaveBeenCalled();
+        expect(mocks.navigateMock).not.toHaveBeenCalled();
+      });
+
+      it("activateSeriesEnd clears a filled pull gauge before opening the notice", async () => {
+        const onReachedSeriesEnd = vi.fn();
+        const { result, getHandler } = setup(onReachedSeriesEnd);
+        await act(async () => {});
+
+        act(() => {
+          vi.advanceTimersByTime(200);
+        });
+        await act(async () => {
+          getHandler<WheelEvent>("wheel")({ deltaY: 100, preventDefault: vi.fn() } as unknown as WheelEvent);
+        });
+        expect(result.current.pullOffset).toBe(-50);
+
+        await act(async () => {
+          result.current.activateSeriesEnd();
+        });
+
+        expect(onReachedSeriesEnd).toHaveBeenCalledTimes(1);
+        expect(result.current.pullOffset).toBe(0);
+      });
+
       it("does not engage the bottom pull without a series-end handler", async () => {
         const { result, getHandler } = setup(undefined);
         await act(async () => {});

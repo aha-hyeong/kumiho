@@ -304,7 +304,7 @@ export function ImageViewerRoute({ loaderData }: { loaderData: UseChapterLoaderR
   const verticalSeriesEndHandler = isAdjacentResolved && !nextChapterId ? handleReachedSeriesEnd : undefined;
 
   // 세로 스크롤 (vertical 모드)
-  const { pullOffset, isTouching } = useVerticalScroll({
+  const { pullOffset, isTouching, activateSeriesEnd } = useVerticalScroll({
     readingMode: settings.readingMode,
     isLoading,
     currentPage,
@@ -565,7 +565,7 @@ export function ImageViewerRoute({ loaderData }: { loaderData: UseChapterLoaderR
                     : nextChapterTitle
                 }
                 saveProgress={saveProgress}
-                onActivate={verticalSeriesEndHandler}
+                onActivate={verticalSeriesEndHandler ? activateSeriesEnd : undefined}
                 labelText={
                   verticalSeriesEndHandler
                     ? t("viewer.guide.scroll_end_label", { defaultValue: "▼ 끝" })

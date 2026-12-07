@@ -37,6 +37,8 @@ interface UseVerticalScrollReturn {
   pullOffset: number;
   viewerContentRef: RefObject<HTMLDivElement | null>;
   isTouching: boolean;
+  /** 당김 상태를 초기화하고 시리즈 끝 안내를 연다 (하단 인디케이터 클릭용). */
+  activateSeriesEnd: () => void;
 }
 
 const RESTORE_TOLERANCE = 4;
@@ -426,6 +428,27 @@ export function useVerticalScroll({
       }
     };
 
+    const startPullDecay = () => {
+      const decay = () => {
+        if (pullOffsetRef.current === 0) {
+          rafIdRef.current = null;
+          return;
+        }
+        const factor = 0.82; // 복귀 속도
+        const newVal = pullOffsetRef.current * factor;
+        if (Math.abs(newVal) < 1) {
+          pullOffsetRef.current = 0;
+          setPullOffset(0);
+          rafIdRef.current = null;
+        } else {
+          pullOffsetRef.current = newVal;
+          setPullOffset(newVal);
+          rafIdRef.current = requestAnimationFrame(decay);
+        }
+      };
+      rafIdRef.current = requestAnimationFrame(decay);
+    };
+
     const handleTouchEnd = () => {
       if (isNavigatingRef.current) return;
 
@@ -453,24 +476,19 @@ export function useVerticalScroll({
         }
       } else if (currentOffset !== 0) {
         // 임계값을 넘지 않았으면 점진적으로 원복 (모바일 기존 동작)
-        const decay = () => {
-          if (pullOffsetRef.current === 0) {
-            rafIdRef.current = null;
-            return;
-          }
-          const factor = 0.82; // 복귀 속도
-          const newVal = pullOffsetRef.current * factor;
-          if (Math.abs(newVal) < 1) {
-            pullOffsetRef.current = 0;
-            setPullOffset(0);
-            rafIdRef.current = null;
-          } else {
-            pullOffsetRef.current = newVal;
-            setPullOffset(newVal);
-            rafIdRef.current = requestAnimationFrame(decay);
-          }
-        };
-        rafIdRef.current = requestAnimationFrame(decay);
+        startPullDecay();
+      }
+    };
+
+    // 브라우저·OS가 제스처를 취소한 경우: 손을 뗀 것으로 보지 않고 이동·안내 없이 원복만 한다.
+    const handleTouchCancel = () => {
+      if (isNavigatingRef.current) return;
+
+      startYRef.current = null;
+      lastYRef.current = null;
+      setIsTouching(false);
+      if (pullOffsetRef.current !== 0) {
+        startPullDecay();
       }
     };
 
@@ -480,14 +498,14 @@ export function useVerticalScroll({
     content.addEventListener("touchstart", handleTouchStart, { passive: true });
     content.addEventListener("touchmove", handleTouchMove, { passive: false });
     content.addEventListener("touchend", handleTouchEnd, { passive: true });
-    content.addEventListener("touchcancel", handleTouchEnd, { passive: true });
+    content.addEventListener("touchcancel", handleTouchCancel, { passive: true });
 
     return () => {
       content.removeEventListener("wheel", handleWheel);
       content.removeEventListener("touchstart", handleTouchStart);
       content.removeEventListener("touchmove", handleTouchMove);
       content.removeEventListener("touchend", handleTouchEnd);
-      content.removeEventListener("touchcancel", handleTouchEnd);
+      content.removeEventListener("touchcancel", handleTouchCancel);
       if (rafIdRef.current !== null) {
         cancelAnimationFrame(rafIdRef.current);
         rafIdRef.current = null;
@@ -527,9 +545,21 @@ export function useVerticalScroll({
     });
   }, [chapterId, isInitialScrollingRef, readingMode]);
 
+  const activateSeriesEnd = useCallback(() => {
+    if (!onReachedSeriesEnd) return;
+    if (rafIdRef.current !== null) {
+      cancelAnimationFrame(rafIdRef.current);
+      rafIdRef.current = null;
+    }
+    pullOffsetRef.current = 0;
+    setPullOffset(0);
+    onReachedSeriesEnd();
+  }, [onReachedSeriesEnd]);
+
   return {
     pullOffset,
     viewerContentRef: resolvedViewerContentRef,
     isTouching,
+    activateSeriesEnd,
   };
 }
