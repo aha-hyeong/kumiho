@@ -440,6 +440,41 @@ describe("useVerticalScroll", () => {
         expect(mocks.navigateMock).not.toHaveBeenCalled();
       });
 
+      it("does not reuse a cancelled pull when a new touch starts before it settles", async () => {
+        // decay 프레임이 아직 돌지 않은 상태를 재현하기 위해 RAF 콜백을 실행하지 않는다.
+        vi.stubGlobal("requestAnimationFrame", () => 1);
+        vi.stubGlobal("cancelAnimationFrame", () => {});
+        const onReachedSeriesEnd = vi.fn();
+        const { result, getHandler } = setup(onReachedSeriesEnd);
+        await act(async () => {});
+
+        await act(async () => {
+          getHandler<TouchEvent>("touchstart")({ touches: [{ clientY: 500 }] } as unknown as TouchEvent);
+        });
+        await act(async () => {
+          getHandler<TouchEvent>("touchmove")({
+            touches: [{ clientY: 300 }],
+            cancelable: true,
+            preventDefault: vi.fn(),
+          } as unknown as TouchEvent);
+        });
+        await act(async () => {
+          getHandler<TouchEvent>("touchcancel")({} as TouchEvent);
+        });
+        expect(result.current.pullOffset).toBe(0);
+
+        // 당기지 않고 다시 터치했다 떼기
+        await act(async () => {
+          getHandler<TouchEvent>("touchstart")({ touches: [{ clientY: 500 }] } as unknown as TouchEvent);
+        });
+        await act(async () => {
+          getHandler<TouchEvent>("touchend")({} as TouchEvent);
+        });
+
+        expect(onReachedSeriesEnd).not.toHaveBeenCalled();
+        expect(mocks.navigateMock).not.toHaveBeenCalled();
+      });
+
       it("activateSeriesEnd clears a filled pull gauge before opening the notice", async () => {
         const onReachedSeriesEnd = vi.fn();
         const { result, getHandler } = setup(onReachedSeriesEnd);

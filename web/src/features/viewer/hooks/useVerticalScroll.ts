@@ -480,16 +480,21 @@ export function useVerticalScroll({
       }
     };
 
-    // 브라우저·OS가 제스처를 취소한 경우: 손을 뗀 것으로 보지 않고 이동·안내 없이 원복만 한다.
+    // 브라우저·OS가 제스처를 취소한 경우: 손을 뗀 것으로 보지 않고 이동·안내 없이 당김을 즉시 지운다.
+    // decay로 서서히 되돌리면 도중에 들어온 새 터치가 임계값을 넘은 잔여 오프셋을 이어받을 수 있다.
+    // 화면 복귀는 pullOffset이 0이 될 때 적용되는 CSS transition이 맡는다.
     const handleTouchCancel = () => {
       if (isNavigatingRef.current) return;
 
+      if (rafIdRef.current !== null) {
+        cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
       startYRef.current = null;
       lastYRef.current = null;
       setIsTouching(false);
-      if (pullOffsetRef.current !== 0) {
-        startPullDecay();
-      }
+      pullOffsetRef.current = 0;
+      setPullOffset(0);
     };
 
     // 모바일 터치에서는 decay로 자연스럽게 원복하고, 휠 입력 시에는 새 입력이 decay를 중단함
