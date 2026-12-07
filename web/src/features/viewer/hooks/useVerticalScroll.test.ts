@@ -322,5 +322,195 @@ describe("useVerticalScroll", () => {
       expect(releaseEvent.preventDefault).toHaveBeenCalled();
       expect(result.current.pullOffset).toBe(0);
     });
+
+    describe("series end (no next chapter)", () => {
+      const setup = (onReachedSeriesEnd?: () => void) => {
+        const mockContent = {
+          scrollTop: 4000,
+          clientHeight: 1000,
+          scrollHeight: 5000, // at bottom
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+        } as unknown as HTMLDivElement;
+        const viewerContentRef = { current: mockContent };
+        // ref는 렌더마다 새로 만들면 챕터 리셋 effect가 매번 돌아 pullOffset이 0으로 돌아간다.
+        const isInitialScrollingRef = { current: false };
+
+        const hook = renderHook(() =>
+          useVerticalScroll({
+            readingMode: "vertical",
+            isLoading: false,
+            currentPage: 20,
+            totalPages: 20,
+            nextChapterId: null,
+            prevChapterId: "prev-ch",
+            pullThreshold: 50,
+            pullSensitivity: 1.2,
+            saveProgress: async () => {},
+            handleVolumeCompletion: mocks.handleVolumeCompletionMock,
+            chapterId: "chapter-1",
+            isInitialScrollingRef,
+            viewStatus: "ready",
+            viewerContentRef: viewerContentRef as unknown as React.MutableRefObject<HTMLDivElement | null>,
+            onReachedSeriesEnd,
+          }),
+        );
+
+        const getHandler = <E,>(type: string) =>
+          vi.mocked(mockContent.addEventListener).mock.calls.filter((call) => call[0] === type).at(-1)?.[1] as unknown as (
+            e: E,
+          ) => void;
+
+        return { ...hook, mockContent, getHandler };
+      };
+
+      it("fills the bottom pull gauge and calls onReachedSeriesEnd on wheel", async () => {
+        const onReachedSeriesEnd = vi.fn();
+        const { result, getHandler } = setup(onReachedSeriesEnd);
+        await act(async () => {});
+        const wheelHandler = getHandler<WheelEvent>("wheel");
+
+        act(() => {
+          vi.advanceTimersByTime(200);
+        });
+        const event1 = { deltaY: 100, preventDefault: vi.fn() } as unknown as WheelEvent;
+        await act(async () => {
+          wheelHandler(event1);
+        });
+        expect(event1.preventDefault).toHaveBeenCalled();
+        expect(result.current.pullOffset).toBe(-50);
+        expect(onReachedSeriesEnd).not.toHaveBeenCalled();
+
+        act(() => {
+          vi.advanceTimersByTime(200);
+        });
+        const event2 = { deltaY: 100, preventDefault: vi.fn() } as unknown as WheelEvent;
+        await act(async () => {
+          getHandler<WheelEvent>("wheel")(event2);
+        });
+
+        expect(onReachedSeriesEnd).toHaveBeenCalledTimes(1);
+        expect(result.current.pullOffset).toBe(0);
+        expect(mocks.navigateMock).not.toHaveBeenCalled();
+      });
+
+      it("calls onReachedSeriesEnd when a touch pull past the threshold is released", async () => {
+        const onReachedSeriesEnd = vi.fn();
+        const { getHandler } = setup(onReachedSeriesEnd);
+        await act(async () => {});
+
+        await act(async () => {
+          getHandler<TouchEvent>("touchstart")({ touches: [{ clientY: 500 }] } as unknown as TouchEvent);
+        });
+        await act(async () => {
+          getHandler<TouchEvent>("touchmove")({
+            touches: [{ clientY: 300 }],
+            cancelable: true,
+            preventDefault: vi.fn(),
+          } as unknown as TouchEvent);
+        });
+        await act(async () => {
+          getHandler<TouchEvent>("touchend")({} as TouchEvent);
+        });
+
+        expect(onReachedSeriesEnd).toHaveBeenCalledTimes(1);
+        expect(mocks.navigateMock).not.toHaveBeenCalled();
+      });
+
+      it("does not call onReachedSeriesEnd when the touch gesture is cancelled", async () => {
+        const onReachedSeriesEnd = vi.fn();
+        const { getHandler } = setup(onReachedSeriesEnd);
+        await act(async () => {});
+
+        await act(async () => {
+          getHandler<TouchEvent>("touchstart")({ touches: [{ clientY: 500 }] } as unknown as TouchEvent);
+        });
+        await act(async () => {
+          getHandler<TouchEvent>("touchmove")({
+            touches: [{ clientY: 300 }],
+            cancelable: true,
+            preventDefault: vi.fn(),
+          } as unknown as TouchEvent);
+        });
+        await act(async () => {
+          getHandler<TouchEvent>("touchcancel")({} as TouchEvent);
+        });
+
+        expect(onReachedSeriesEnd).not.toHaveBeenCalled();
+        expect(mocks.navigateMock).not.toHaveBeenCalled();
+      });
+
+      it("does not reuse a cancelled pull when a new touch starts before it settles", async () => {
+        // decay 프레임이 아직 돌지 않은 상태를 재현하기 위해 RAF 콜백을 실행하지 않는다.
+        vi.stubGlobal("requestAnimationFrame", () => 1);
+        vi.stubGlobal("cancelAnimationFrame", () => {});
+        const onReachedSeriesEnd = vi.fn();
+        const { result, getHandler } = setup(onReachedSeriesEnd);
+        await act(async () => {});
+
+        await act(async () => {
+          getHandler<TouchEvent>("touchstart")({ touches: [{ clientY: 500 }] } as unknown as TouchEvent);
+        });
+        await act(async () => {
+          getHandler<TouchEvent>("touchmove")({
+            touches: [{ clientY: 300 }],
+            cancelable: true,
+            preventDefault: vi.fn(),
+          } as unknown as TouchEvent);
+        });
+        await act(async () => {
+          getHandler<TouchEvent>("touchcancel")({} as TouchEvent);
+        });
+        expect(result.current.pullOffset).toBe(0);
+
+        // 당기지 않고 다시 터치했다 떼기
+        await act(async () => {
+          getHandler<TouchEvent>("touchstart")({ touches: [{ clientY: 500 }] } as unknown as TouchEvent);
+        });
+        await act(async () => {
+          getHandler<TouchEvent>("touchend")({} as TouchEvent);
+        });
+
+        expect(onReachedSeriesEnd).not.toHaveBeenCalled();
+        expect(mocks.navigateMock).not.toHaveBeenCalled();
+      });
+
+      it("activateSeriesEnd clears a filled pull gauge before opening the notice", async () => {
+        const onReachedSeriesEnd = vi.fn();
+        const { result, getHandler } = setup(onReachedSeriesEnd);
+        await act(async () => {});
+
+        act(() => {
+          vi.advanceTimersByTime(200);
+        });
+        await act(async () => {
+          getHandler<WheelEvent>("wheel")({ deltaY: 100, preventDefault: vi.fn() } as unknown as WheelEvent);
+        });
+        expect(result.current.pullOffset).toBe(-50);
+
+        await act(async () => {
+          result.current.activateSeriesEnd();
+        });
+
+        expect(onReachedSeriesEnd).toHaveBeenCalledTimes(1);
+        expect(result.current.pullOffset).toBe(0);
+      });
+
+      it("does not engage the bottom pull without a series-end handler", async () => {
+        const { result, getHandler } = setup(undefined);
+        await act(async () => {});
+
+        act(() => {
+          vi.advanceTimersByTime(200);
+        });
+        const event = { deltaY: 100, preventDefault: vi.fn() } as unknown as WheelEvent;
+        await act(async () => {
+          getHandler<WheelEvent>("wheel")(event);
+        });
+
+        expect(event.preventDefault).not.toHaveBeenCalled();
+        expect(result.current.pullOffset).toBe(0);
+      });
+    });
   });
 });

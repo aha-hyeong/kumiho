@@ -1052,11 +1052,14 @@
       "scroll_next_label": "▼ 次へ",
       "scroll_prev_hint": "上にスクロールし続けると移動",
       "scroll_next_hint": "下にスクロールし続けると移動",
+      "scroll_end_label": "▼ 終わり",
+      "scroll_end_hint": "さらに下にスクロールすると読了案内",
       "move_prev_label": "前:",
       "move_next_label": "次:",
       "move_guide_msg": "もう一度押すと移動します",
       "aria_prev_chapter": "前のチャプターへ移動",
       "aria_next_chapter": "次のチャプターへ移動",
+      "aria_series_end": "本の最後の案内を表示",
       "no_title": "タイトルなし"
     }
   },

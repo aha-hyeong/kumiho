@@ -1052,11 +1052,14 @@
       "scroll_next_label": "▼ 다음",
       "scroll_prev_hint": "계속 위로 스크롤하면 이동",
       "scroll_next_hint": "계속 아래로 스크롤하면 이동",
+      "scroll_end_label": "▼ 끝",
+      "scroll_end_hint": "계속 아래로 스크롤하면 완독 안내",
       "move_prev_label": "이전:",
       "move_next_label": "다음:",
       "move_guide_msg": "한 번 더 누르면 이동합니다",
       "aria_prev_chapter": "이전 챕터로 이동",
       "aria_next_chapter": "다음 챕터로 이동",
+      "aria_series_end": "책의 마지막 안내 보기",
       "no_title": "제목 없음"
     }
   },
