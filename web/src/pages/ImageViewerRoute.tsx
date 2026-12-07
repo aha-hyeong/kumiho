@@ -294,6 +294,15 @@ export function ImageViewerRoute({ loaderData }: { loaderData: UseChapterLoaderR
     fitMode: settings.fitMode,
   });
 
+  const [showSeriesEndModal, setShowSeriesEndModal] = useState(false);
+  const handleReachedSeriesEnd = useCallback(() => {
+    if (isAdjacentResolved) {
+      setShowSeriesEndModal(true);
+    }
+  }, [isAdjacentResolved]);
+  // 세로 모드: 다음 챕터가 없는 것이 확정된 경우에만 하단 당김으로 시리즈 끝 안내를 띄운다.
+  const verticalSeriesEndHandler = isAdjacentResolved && !nextChapterId ? handleReachedSeriesEnd : undefined;
+
   // 세로 스크롤 (vertical 모드)
   const { pullOffset, isTouching } = useVerticalScroll({
     readingMode: settings.readingMode,
@@ -313,6 +322,7 @@ export function ImageViewerRoute({ loaderData }: { loaderData: UseChapterLoaderR
     setViewStatus,
     viewerContentRef,
     imageLoading,
+    onReachedSeriesEnd: verticalSeriesEndHandler,
   });
 
   // 읽기 모드 변경 핸들러: store 업데이트 + 서버 설정 저장
@@ -350,12 +360,6 @@ export function ImageViewerRoute({ loaderData }: { loaderData: UseChapterLoaderR
   const animationRef = useRef<ViewerAnimationHandles>(null);
   const [showPageJump, setShowPageJump] = useState(false);
   const [isChapterListOpen, setIsChapterListOpen] = useState(false);
-  const [showSeriesEndModal, setShowSeriesEndModal] = useState(false);
-  const handleReachedSeriesEnd = useCallback(() => {
-    if (isAdjacentResolved) {
-      setShowSeriesEndModal(true);
-    }
-  }, [isAdjacentResolved]);
 
   // 네비게이션
   const { handleNext, handlePrev, handleBack, showNextHint, showPrevHint, canGoNextChapter, canGoPrevChapter } = useViewerNavigation({
@@ -555,8 +559,28 @@ export function ImageViewerRoute({ loaderData }: { loaderData: UseChapterLoaderR
                 pullOffset={pullOffset}
                 pullThreshold={settings.pullThreshold}
                 chapterId={nextChapterId}
-                chapterTitle={nextChapterTitle}
+                chapterTitle={
+                  verticalSeriesEndHandler
+                    ? t("viewer.series_end.title", { defaultValue: "책의 마지막입니다." })
+                    : nextChapterTitle
+                }
                 saveProgress={saveProgress}
+                onActivate={verticalSeriesEndHandler}
+                labelText={
+                  verticalSeriesEndHandler
+                    ? t("viewer.guide.scroll_end_label", { defaultValue: "▼ 끝" })
+                    : undefined
+                }
+                hintText={
+                  verticalSeriesEndHandler
+                    ? t("viewer.guide.scroll_end_hint", { defaultValue: "계속 아래로 스크롤하면 완독 안내" })
+                    : undefined
+                }
+                ariaActionLabel={
+                  verticalSeriesEndHandler
+                    ? t("viewer.guide.aria_series_end", { defaultValue: "책의 마지막 안내 보기" })
+                    : undefined
+                }
               />
             </>
           )}

@@ -29,6 +29,8 @@ interface UseVerticalScrollParams {
   setViewStatus?: Dispatch<SetStateAction<ViewStatus>>;
   viewerContentRef?: RefObject<HTMLDivElement | null>;
   imageLoading?: Record<number, boolean>;
+  /** 다음 챕터가 없을 때 하단 당김을 끝까지 채우면 호출 (시리즈 끝 안내). 없으면 하단 당김 비활성. */
+  onReachedSeriesEnd?: () => void;
 }
 
 interface UseVerticalScrollReturn {
@@ -69,6 +71,7 @@ export function useVerticalScroll({
   setViewStatus = () => undefined,
   viewerContentRef,
   imageLoading = {},
+  onReachedSeriesEnd,
 }: UseVerticalScrollParams): UseVerticalScrollReturn {
   const navigate = useNavigate();
   const location = useLocation();
@@ -96,6 +99,8 @@ export function useVerticalScroll({
   const currentPageRef = useRef(currentPage);
   const imageLoadingRef = useRef(imageLoading);
   const lastWheelTimeRef = useRef(0);
+  // 다음 챕터가 없어도 시리즈 끝 안내가 가능하면 하단 당김을 허용한다.
+  const canPullNext = Boolean(nextChapterId) || Boolean(onReachedSeriesEnd);
   const safePullThreshold = Number.isFinite(pullThreshold) && pullThreshold > 0 ? pullThreshold : null;
   const safePullSensitivity = Number.isFinite(pullSensitivity) ? Math.max(0.1, Math.min(pullSensitivity, 1.2)) : 1.0;
 
@@ -291,7 +296,7 @@ export function useVerticalScroll({
       // 쿨다운 체크 (트랙패드 등에서의 과도한 이벤트 방지)
       if (now - lastWheelTimeRef.current < WHEEL_COOLDOWN && !isReverseRelease && !isSnappedPull) {
         if (isAtTop && e.deltaY < 0 && prevChapterId) e.preventDefault();
-        if (isAtBottom && e.deltaY > 0 && nextChapterId) e.preventDefault();
+        if (isAtBottom && e.deltaY > 0 && canPullNext) e.preventDefault();
         return;
       }
 
@@ -321,6 +326,12 @@ export function useVerticalScroll({
             pullOffsetRef.current = 0;
             setPullOffset(0);
             void navigateToChapter(nextChapterId);
+          } else if (e.deltaY > 0 && onReachedSeriesEnd) {
+            // 같은 방향(아래) + 다음 챕터 없음 → 시리즈 끝 안내
+            lastWheelTimeRef.current = now;
+            pullOffsetRef.current = 0;
+            setPullOffset(0);
+            onReachedSeriesEnd();
           } else if (e.deltaY < 0) {
             // 반대 방향(위) → 즉시 해제
             lastWheelTimeRef.current = now;
@@ -341,7 +352,7 @@ export function useVerticalScroll({
           pullOffsetRef.current = newOffset;
           return newOffset;
         });
-      } else if (isAtBottom && e.deltaY > 0 && nextChapterId) {
+      } else if (isAtBottom && e.deltaY > 0 && canPullNext) {
         e.preventDefault();
         lastWheelTimeRef.current = now;
 
@@ -394,7 +405,7 @@ export function useVerticalScroll({
         if (e.cancelable && content.scrollTop <= 0 && pullOffsetRef.current > 0) {
           e.preventDefault();
         }
-      } else if ((isAtBottom && diff < 0 && nextChapterId) || pullOffsetRef.current < 0) {
+      } else if ((isAtBottom && diff < 0 && canPullNext) || pullOffsetRef.current < 0) {
         setPullOffset((prev) => {
           const resistance = safePullSensitivity * (1 - Math.abs(prev) / (maxPull * 2));
           const newOffset = Math.min(0, Math.max(prev + diff * resistance, -maxPull));
@@ -435,6 +446,10 @@ export function useVerticalScroll({
           pullOffsetRef.current = 0;
           setPullOffset(0);
           void navigateToChapter(nextChapterId);
+        } else if (currentOffset < 0 && onReachedSeriesEnd) {
+          pullOffsetRef.current = 0;
+          setPullOffset(0);
+          onReachedSeriesEnd();
         }
       } else if (currentOffset !== 0) {
         // 임계값을 넘지 않았으면 점진적으로 원복 (모바일 기존 동작)
@@ -488,6 +503,8 @@ export function useVerticalScroll({
     readingMode,
     resolvedViewerContentRef,
     navigateToChapter,
+    canPullNext,
+    onReachedSeriesEnd,
     effectiveViewStatus,
     safePullSensitivity,
     safePullThreshold,
