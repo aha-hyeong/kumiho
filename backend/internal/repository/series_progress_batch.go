@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"encoding/json"
 	"math"
 
 	"github.com/aha-hyeong/kumiho/backend/internal/database"
@@ -16,11 +17,15 @@ func (r *SeriesRepository) GetReadProgressBatch(q database.Queryer, userID strin
 	if len(ids) == 0 {
 		return result, nil
 	}
+	// A JSON array passes a list of any length to one query, so the user's records are read once.
+	list, err := json.Marshal(ids)
+	if err != nil {
+		return nil, err
+	}
 	q = database.GetQueryer(q)
-	// Read the user's records once and pick the listed series from the result. Given a
-	// series_id IN (...) condition, SQLite looks for the volume of every finished chapter
-	// under each listed series instead of by its ID.
 	// CROSS JOIN keeps the current user's records ahead of the chapter and volume lookups.
+	// +v.series_id keeps the list out of the volume lookup. Without the +, SQLite searches for
+	// the volume of each finished chapter once per listed series instead of once by its ID.
 	rows, err := q.Query(`WITH progress_chapters AS (
 		SELECT v.series_id, c.has_audio, rp.duration, rp.current_time, rp.current_cfi,
 			rp.progress_percent, rp.total_pages, rp.current_page,
@@ -30,7 +35,7 @@ func (r *SeriesRepository) GetReadProgressBatch(q database.Queryer, userID strin
 		FROM reading_progress rp INDEXED BY idx_progress_user
 		CROSS JOIN chapters c ON c.id = rp.chapter_id
 		CROSS JOIN volumes v ON v.id = c.volume_id AND v.series_id = rp.series_id
-		WHERE rp.user_id = ?
+		WHERE rp.user_id = ?1 AND rp.series_id IN (SELECT value FROM json_each(?2))
 			AND NOT EXISTS (
 				SELECT 1 FROM chapter_completions cc WHERE cc.user_id = rp.user_id AND cc.chapter_id = rp.chapter_id
 			)
@@ -43,7 +48,7 @@ func (r *SeriesRepository) GetReadProgressBatch(q database.Queryer, userID strin
 		FROM chapter_completions cc
 		CROSS JOIN chapters c ON c.id = cc.chapter_id
 		CROSS JOIN volumes v ON v.id = c.volume_id
-		WHERE cc.user_id = ?
+		WHERE cc.user_id = ?1 AND +v.series_id IN (SELECT value FROM json_each(?2))
 		GROUP BY v.series_id
 		UNION ALL
 		SELECT pr.series_id, SUM(pr.unit_total * pr.ratio) AS value, SUM(pr.ratio) AS chapters
@@ -59,7 +64,7 @@ func (r *SeriesRepository) GetReadProgressBatch(q database.Queryer, userID strin
 		GROUP BY pr.series_id
 	)
 	SELECT series_id, COALESCE(SUM(value), 0), COALESCE(SUM(chapters), 0)
-	FROM series_units GROUP BY series_id`, userID, userID)
+	FROM series_units GROUP BY series_id`, userID, string(list))
 	if err != nil {
 		return nil, err
 	}
@@ -69,9 +74,6 @@ func (r *SeriesRepository) GetReadProgressBatch(q database.Queryer, userID strin
 		var read, chapters float64
 		if err := rows.Scan(&id, &read, &chapters); err != nil {
 			return nil, err
-		}
-		if _, listed := result[id]; !listed {
-			continue
 		}
 		if read < 0 {
 			read = 0

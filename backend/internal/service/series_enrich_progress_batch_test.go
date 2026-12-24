@@ -127,7 +127,9 @@ func TestSeriesEnrichListBatchesReadProgress(t *testing.T) {
 	}{
 		{name: "measured-list-size", count: 353, batch: 1},
 		{name: "over-400-series", count: 401, batch: 1},
-		{name: "batch-failure-falls-back", count: 2, failAt: 1, batch: 1, scalar: 2},
+		{name: "short-list-stays-scalar", count: shortListSize, scalar: shortListSize},
+		{name: "over-short-list", count: shortListSize + 1, batch: 1},
+		{name: "batch-failure-falls-back", count: shortListSize + 1, failAt: 1, batch: 1, scalar: shortListSize + 1},
 		{name: "no-user-preserves-existing-value", count: 3, anonymous: true},
 		{name: "empty-list"},
 		{name: "single-series-stays-scalar", count: 1, single: true, scalar: 1},

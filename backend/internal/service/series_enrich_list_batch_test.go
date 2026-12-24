@@ -1,6 +1,7 @@
 package service
 
 import (
+	"fmt"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -12,13 +13,16 @@ import (
 	"github.com/aha-hyeong/kumiho/backend/internal/util"
 )
 
-// 라이브러리 목록 보정은 시리즈 수와 무관하게 묶음 수만큼만 쿼리해야 한다.
+// 라이브러리 목록 보정은 시리즈 수와 무관하게 묶음 수만큼만 쿼리해야 한다. 짧은 목록의
+// 읽은 분량만 시리즈별로 조회하며, 그 수는 shortListSize를 넘지 않는다.
 // 시리즈마다 쿼리하면 큰 라이브러리를 처음 열 때 NAS에서 프록시 타임아웃을 넘긴다.
 func TestSeriesEnrichListBoundsQueryCount(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
 		count, total int
 	}{
+		// 표시 단위 1 + 집계 2 + 시리즈별 읽은 분량
+		{name: "short-list", count: shortListSize, total: 3 + shortListSize},
 		// 표시 단위 1 + 집계 2 + 읽은 분량 1 (커버가 있으므로 썸네일 쿼리 없음)
 		{name: "measured-list-size", count: 353, total: 4},
 		// 표시 단위 1(900개 묶음) + 집계 2×2 + 읽은 분량 1
@@ -92,6 +96,13 @@ func TestSeriesEnrichListMatchesSingleEnrichment(t *testing.T) {
 			t.Fatalf("%s: %v", row.query, err)
 		}
 	}
+	// 읽은 분량도 묶음으로 조회하도록 목록을 shortListSize보다 길게 한다.
+	for i := range shortListSize {
+		id := fmt.Sprintf("extra-%d", i)
+		if _, err := database.DB.Exec(`INSERT INTO series(id,library_id,title,path) VALUES (?,'lib','F',?)`, id, "/"+id); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	repo := repository.NewSeriesRepository()
 	svc := NewSeriesEnrichService(repo, repository.NewChapterRepository(), repository.NewVolumeRepository())
@@ -108,7 +119,7 @@ func TestSeriesEnrichListMatchesSingleEnrichment(t *testing.T) {
 		svc.EnrichSingle(&single[i], "u")
 	}
 
-	if len(batched) != 5 || len(single) != len(batched) {
+	if len(batched) != 5+shortListSize || len(single) != len(batched) {
 		t.Fatalf("unexpected fixture size: batched=%d single=%d", len(batched), len(single))
 	}
 	for i := range batched {

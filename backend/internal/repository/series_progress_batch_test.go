@@ -67,6 +67,10 @@ func TestReadProgressUnitsBatchMatchesSingle(t *testing.T) {
 	// The completed and in-progress subtotals can be equal and must both be added.
 	homeExec(t, `INSERT INTO chapters(id,volume_id,title,chapter_number,path,page_count) VALUES ('c-partial','v-complete-only','C',2,'/synthetic/c-partial',200)`)
 	homeExec(t, `INSERT INTO reading_progress(id,user_id,series_id,volume_id,chapter_id,current_page,total_pages) VALUES ('p-partial','reader','complete-only','v-complete-only','c-partial',1,2)`)
+	// Summing these page counts overflows, which must not fail a list without the series.
+	homeExec(t, `UPDATE chapters SET page_count = 1 << 62 WHERE id = 'c-unlisted-complete'`)
+	homeExec(t, `INSERT INTO chapters(id,volume_id,title,chapter_number,path,page_count) VALUES ('c-overflow','v-unlisted-complete','C',2,'/synthetic/c-overflow',1 << 62)`)
+	homeExec(t, `INSERT INTO chapter_completions(id,user_id,chapter_id) VALUES ('done-overflow','reader','c-overflow')`)
 	// Request more than 400 series, with real records at both ends of the list.
 	for len(ids) < 400 {
 		ids = append(ids, fmt.Sprintf("missing-%d", len(ids)))
@@ -136,12 +140,16 @@ func TestReadProgressBatchStartsFromUserRecords(t *testing.T) {
 		case strings.HasPrefix(detail, "SEARCH v ") && strings.HasSuffix(detail, "(id=?)"):
 			searches = append(searches, "volume by ID")
 		case strings.HasPrefix(detail, "SEARCH v ") && strings.HasSuffix(detail, "(series_id=? AND id=?)"):
-			searches = append(searches, "volume by series and ID")
+			// A progress record names its series, so this is one search there. A completion
+			// does not, so it would take one search per listed series.
+			if slices.Contains(searches, "progress by user") {
+				searches = append(searches, "volume by ID")
+			} else {
+				searches = append(searches, "volume by listed series")
+			}
 		}
 	}
-	// A completion does not name its series: finding its volume by series and ID would take
-	// one search per listed series. A progress record does, so there it takes one search.
-	want := []string{"completions by user", "chapter by ID", "volume by ID", "progress by user", "chapter by ID", "volume by series and ID"}
+	want := []string{"completions by user", "chapter by ID", "volume by ID", "progress by user", "chapter by ID", "volume by ID"}
 	if !slices.Equal(searches, want) {
 		t.Errorf("search order = %v, want %v", searches, want)
 	}
