@@ -70,14 +70,7 @@ func (h *DownloadHandler) streamDirectoryAsZip(w *bufio.Writer, targetPath strin
 	}
 
 	zipWriter := zip.NewWriter(w)
-	defer func() { _ = zipWriter.Close() }()
-
-	return filepath.Walk(safeBasePath, func(path string, info os.FileInfo, err error) error {
-		// 앞 파일까지 Flush하여 타임아웃을 막고, 연결이 끊겼으면 남은 파일을 읽지 않고 중단
-		if flushErr := w.Flush(); flushErr != nil {
-			return flushErr
-		}
-
+	err = filepath.Walk(safeBasePath, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			log.Printf("Walk error at %s: %v", path, err)
 			return nil // 에러 발생 시 건너뜀
@@ -87,11 +80,6 @@ func (h *DownloadHandler) streamDirectoryAsZip(w *bufio.Writer, targetPath strin
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
 			log.Printf("Skipping symlink during zip stream: %s", path)
-			return nil
-		}
-
-		// 썸네일 등 숨김 파일 제외 (선택 사항)
-		if strings.HasPrefix(info.Name(), ".") {
 			return nil
 		}
 
@@ -107,14 +95,18 @@ func (h *DownloadHandler) streamDirectoryAsZip(w *bufio.Writer, targetPath strin
 			relPath = filepath.Base(baseRoot)
 		}
 
+		// 썸네일 등 숨김 파일 제외 (선택 사항)
+		if strings.HasPrefix(filepath.Base(relPath), ".") {
+			return nil
+		}
+
 		// ZIP 내부 경로는 항상 슬래시(/) 사용 (Windows 호환성)
 		relPath = filepath.ToSlash(relPath)
 
 		// Zip 엔트리 생성
 		zipFile, err := zipWriter.Create(relPath)
 		if err != nil {
-			log.Printf("Failed to create zip entry for %s: %v", relPath, err)
-			return nil
+			return fmt.Errorf("create zip entry for %s: %w", relPath, err)
 		}
 
 		// 파일 내용 복사
@@ -128,12 +120,18 @@ func (h *DownloadHandler) streamDirectoryAsZip(w *bufio.Writer, targetPath strin
 
 		if _, err := io.Copy(zipFile, fsFile); err != nil {
 			_ = fsFile.Close() // 에러 시 즉시 닫기
-			log.Printf("Failed to copy content to zip for %s: %v", relPath, err)
-			return nil
+			return fmt.Errorf("copy %s to zip: %w", relPath, err)
 		}
 		_ = fsFile.Close() // 복사 완료 후 닫기
-		return nil
+
+		// 주기적으로 Flush하여 타임아웃 방지. 연결이 끊겼으면 남은 파일을 읽지 않고 중단
+		return w.Flush()
 	})
+	if err != nil {
+		// 여기서 zipWriter.Close()로 파일 목록을 쓰면, 일부만 담긴 ZIP이 정상으로 열린다.
+		return err
+	}
+	return zipWriter.Close()
 }
 
 // DownloadSeries 시리즈 전체 다운로드 (Zip 스트리밍)

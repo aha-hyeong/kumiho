@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gofiber/fiber/v2"
 
@@ -32,9 +33,10 @@ func newDownloadTestServer(t *testing.T) string {
 	for name, content := range map[string]string{
 		"Folder/Vol 1/Ch 1/001.jpg": "first page",
 		"Folder/Vol 1/Ch 1/002.jpg": "second page",
+		"Folder/Vol 1/.thumb.jpg":   "hidden file",
 		"Folder/Vol 2.cbz":          "volume file",
 		"Single.epub":               "single file series",
-		"store/9f86d081":            "linked file series",
+		"store/.9f86d081":           "linked file series",
 	} {
 		path := filepath.Join(root, filepath.FromSlash(name))
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -46,7 +48,7 @@ func newDownloadTestServer(t *testing.T) string {
 	}
 
 	linked := filepath.Join(root, "Linked.epub")
-	if err := os.Symlink(filepath.Join(root, "store", "9f86d081"), linked); err != nil {
+	if err := os.Symlink(filepath.Join(root, "store", ".9f86d081"), linked); err != nil {
 		t.Fatal(err)
 	}
 
@@ -117,7 +119,8 @@ func downloadAs(t *testing.T, userID, url string) (*http.Response, []byte) {
 		t.Fatal(err)
 	}
 	req.Header.Set("X-Test-User", userID)
-	resp, err := http.DefaultClient.Do(req)
+	client := http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,20 +238,41 @@ func TestDownloadZipRepeatedly(t *testing.T) {
 
 // 받는 쪽이 떠난 뒤에도 남은 파일을 계속 압축하면, 취소한 다운로드가 서버를 계속 붙잡는다.
 func TestStreamDirectoryAsZipStopsWhenConnectionIsLost(t *testing.T) {
-	dir := t.TempDir()
 	page := make([]byte, 64<<10)
 	_, _ = rand.Read(page) // 압축되지 않아야 버퍼를 넘겨 실제로 전송을 시도한다
-	for _, name := range []string{"001.jpg", "002.jpg", "003.jpg"} {
-		if err := os.WriteFile(filepath.Join(dir, name), page, 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	connectionLost := errors.New("connection lost")
-	reader, writer := io.Pipe()
-	_ = reader.CloseWithError(connectionLost)
+	for _, names := range [][]string{{"001.jpg"}, {"001.jpg", "002.jpg", "003.jpg"}} {
+		t.Run(strings.Join(names, ","), func(t *testing.T) {
+			dir := t.TempDir()
+			for _, name := range names {
+				if err := os.WriteFile(filepath.Join(dir, name), page, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			connectionLost := errors.New("connection lost")
+			reader, writer := io.Pipe()
+			_ = reader.CloseWithError(connectionLost)
 
-	err := new(DownloadHandler).streamDirectoryAsZip(bufio.NewWriter(writer), dir, dir)
-	if !errors.Is(err, connectionLost) {
-		t.Errorf("streamDirectoryAsZip() error = %v, want it to stop with %q", err, connectionLost)
+			err := new(DownloadHandler).streamDirectoryAsZip(bufio.NewWriter(writer), dir, dir)
+			if !errors.Is(err, connectionLost) {
+				t.Errorf("streamDirectoryAsZip() error = %v, want it to stop with %q", err, connectionLost)
+			}
+		})
+	}
+}
+
+// 읽다가 실패한 파일이 있는데도 ZIP이 정상으로 열리면, 받은 사람은 내용이 빠진 것을 알 수 없다.
+func TestStreamDirectoryAsZipDoesNotOpenAfterReadFailure(t *testing.T) {
+	const unreadable = "/proc/self/mem" // 열리지만 처음부터 읽으면 실패하는 파일
+	if _, err := os.Stat(unreadable); err != nil {
+		t.Skipf("no file that fails to read: %v", err)
+	}
+	var sent bytes.Buffer
+	w := bufio.NewWriter(&sent)
+	if err := new(DownloadHandler).streamDirectoryAsZip(w, unreadable, unreadable); err == nil {
+		t.Error("streamDirectoryAsZip() error = nil, want the read failure")
+	}
+	_ = w.Flush() // fasthttp도 콜백이 끝나면 남은 버퍼를 보낸다
+	if _, err := zip.NewReader(bytes.NewReader(sent.Bytes()), int64(sent.Len())); err == nil {
+		t.Error("the incomplete zip opens normally")
 	}
 }
