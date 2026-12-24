@@ -103,6 +103,15 @@ func (h *DownloadHandler) streamDirectoryAsZip(w *bufio.Writer, targetPath strin
 		// ZIP 내부 경로는 항상 슬래시(/) 사용 (Windows 호환성)
 		relPath = filepath.ToSlash(relPath)
 
+		// 열 수 없는 파일은 건너뛴다. ZIP에 빈 항목이 남지 않도록 항목을 만들기 전에 연다.
+		fsFile, err := os.Open(path)
+		if err != nil {
+			log.Printf("Failed to open file %s: %v", path, err)
+			return nil
+		}
+		// 이 콜백은 파일마다 끝나므로 defer로 닫아도 열린 파일이 쌓이지 않는다
+		defer func() { _ = fsFile.Close() }()
+
 		// Zip 엔트리 생성
 		zipFile, err := zipWriter.Create(relPath)
 		if err != nil {
@@ -110,19 +119,9 @@ func (h *DownloadHandler) streamDirectoryAsZip(w *bufio.Writer, targetPath strin
 		}
 
 		// 파일 내용 복사
-		fsFile, err := os.Open(path)
-		if err != nil {
-			log.Printf("Failed to open file %s: %v", path, err)
-			return nil
-		}
-		// NOTE: 루프 내 defer 사용 시 리소스 누수 위험이 있어 명시적으로 Close 호출
-		// defer fsFile.Close()
-
 		if _, err := io.Copy(zipFile, fsFile); err != nil {
-			_ = fsFile.Close() // 에러 시 즉시 닫기
 			return fmt.Errorf("copy %s to zip: %w", relPath, err)
 		}
-		_ = fsFile.Close() // 복사 완료 후 닫기
 
 		// 주기적으로 Flush하여 타임아웃 방지. 연결이 끊겼으면 남은 파일을 읽지 않고 중단
 		return w.Flush()

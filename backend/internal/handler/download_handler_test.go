@@ -260,11 +260,38 @@ func TestStreamDirectoryAsZipStopsWhenConnectionIsLost(t *testing.T) {
 	}
 }
 
+// 열 수 없는 파일 하나 때문에 전체를 못 받거나, 그 파일이 빈 항목으로 남으면 안 된다.
+func TestStreamDirectoryAsZipSkipsFileItCannotOpen(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"001.jpg", "002.jpg", "003.jpg"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(name), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	locked := filepath.Join(dir, "002.jpg")
+	if err := os.Chmod(locked, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.ReadFile(locked); err == nil {
+		t.Skip("requires file permissions to block opening")
+	}
+
+	var sent bytes.Buffer
+	if err := new(DownloadHandler).streamDirectoryAsZip(bufio.NewWriter(&sent), dir, dir); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"001.jpg": "001.jpg", "003.jpg": "003.jpg"}
+	if got := readDownloadedZip(t, sent.Bytes()); !maps.Equal(got, want) {
+		t.Errorf("zip has %q, want %q", got, want)
+	}
+}
+
 // 읽다가 실패한 파일이 있는데도 ZIP이 정상으로 열리면, 받은 사람은 내용이 빠진 것을 알 수 없다.
 func TestStreamDirectoryAsZipDoesNotOpenAfterReadFailure(t *testing.T) {
 	const unreadable = "/proc/self/mem" // 열리지만 처음부터 읽으면 실패하는 파일
-	if _, err := os.Stat(unreadable); err != nil {
-		t.Skipf("no file that fails to read: %v", err)
+	var pathErr *os.PathError
+	if _, err := os.ReadFile(unreadable); !errors.As(err, &pathErr) || pathErr.Op != "read" {
+		t.Skipf("requires a file that opens but fails to read: %v", err)
 	}
 	var sent bytes.Buffer
 	w := bufio.NewWriter(&sent)
