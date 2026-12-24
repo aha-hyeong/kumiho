@@ -817,7 +817,8 @@ type RecentEnrichedProgress struct {
 }
 
 // FindRecentEnrichedByUser 최근 읽기 진행도 조회 (경로 정보 포함)
-// isMaster가 아니면 접근할 수 있는 라이브러리의 시리즈만 돌려준다.
+// isMaster가 아니면 접근할 수 없는 라이브러리의 기록을 뺀다. 볼륨과 챕터의 제목과 경로도 돌려주는데
+// 기록에 적힌 볼륨과 챕터는 다른 시리즈의 것일 수 있으므로, 시리즈와 따로 확인한다.
 func (r *ReadingProgressRepository) FindRecentEnrichedByUser(db database.Queryer, userID string, limit int, isMaster bool) ([]RecentEnrichedProgress, error) {
 	db = database.GetQueryer(db)
 	rows, err := db.Query(
@@ -841,7 +842,11 @@ func (r *ReadingProgressRepository) FindRecentEnrichedByUser(db database.Queryer
 		 WHERE rp.user_id = ? 
 		   AND vc.id IS NULL
 		   AND rp.progress_percent < 100
-		   AND (? OR s.library_id IN (SELECT library_id FROM user_libraries WHERE user_id = ?))
+		   AND (? OR NOT EXISTS (
+		     SELECT 1 FROM series shown
+		     WHERE shown.id IN (rp.series_id, v.series_id, (SELECT series_id FROM volumes WHERE id = c.volume_id))
+		       AND shown.library_id NOT IN (SELECT library_id FROM user_libraries WHERE user_id = ?)
+		   ))
 		 ORDER BY rp.updated_at DESC LIMIT ?`,
 		userID, isMaster, userID, limit,
 	)

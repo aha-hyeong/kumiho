@@ -68,6 +68,7 @@ func newLibraryAccessTestApp(t *testing.T) *fiber.App {
 	app.Patch("/series/:id", series.UpdateSeries)
 	progress := NewProgressHandler(progressRepo, viewerSessionRepo, seriesRepo, auth, volumeRepo, chapterRepo, completionRepo, repository.NewChapterCompletionRepository(), sse.NewHub(), enrich, libraryRepo, settingRepo)
 	app.Patch("/series/:seriesId/progress", progress.UpdateProgress)
+	app.Post("/series/:seriesId/complete", progress.MarkSeriesComplete)
 	app.Get("/reading-progress/recent", progress.GetRecentProgress)
 	app.Post("/reading-progress/update", progress.UpdateProgressWSReplacement)
 	app.Post("/reading-progress/sync", progress.SyncProgress)
@@ -269,6 +270,55 @@ func TestListsLeaveOutHiddenLibraries(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// 이어 보기는 기록에 적힌 볼륨과 챕터의 제목과 경로도 보여 준다. 기록에는 서로 다른 시리즈의 ID가
+// 섞여 있을 수 있으므로, 하나라도 접근할 수 없는 라이브러리의 것이면 그 기록을 빼야 한다.
+func TestRecentChecksEveryIDOfRecord(t *testing.T) {
+	app := newLibraryAccessTestApp(t)
+	execLibraryAccessSQL(t,
+		`INSERT INTO series(id,library_id,title,path) VALUES ('other','open','Other series','/other')`,
+		`INSERT INTO volumes(id,series_id,title,volume_number,path) VALUES ('other-v','other','Other volume',1,'/other/v')`,
+		`INSERT INTO chapters(id,volume_id,title,chapter_number,path) VALUES ('other-c','other-v','Other chapter',1,'/other/v/c.txt')`,
+	)
+	for _, tt := range []struct {
+		name, ids string
+		visible   bool
+	}{
+		{"one series", `'open','open-v','open-c'`, true},
+		{"no volume", `'open',NULL,'open-c'`, true},
+		{"two visible series", `'open','other-v','other-c'`, true},
+		{"hidden series", `'secret','open-v','open-c'`, false},
+		{"hidden volume", `'open','secret-v','open-c'`, false},
+		{"hidden chapter", `'open','open-v','secret-c'`, false},
+		{"no volume and hidden chapter", `'open',NULL,'secret-c'`, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			execLibraryAccessSQL(t,
+				`DELETE FROM reading_progress`,
+				`INSERT INTO reading_progress(id,user_id,series_id,volume_id,chapter_id) VALUES ('1','master',`+tt.ids+`),('2','reader',`+tt.ids+`)`,
+			)
+			for userID, visible := range map[string]bool{"master": true, "reader": tt.visible} {
+				status, got := libraryAccessRequest(t, app, userID, "GET", "/reading-progress/recent", "")
+				if status != 200 || strings.Contains(got, `"series_title"`) != visible {
+					t.Errorf("%s got status %d with body %s, want the record shown: %v", userID, status, got, visible)
+				}
+			}
+		})
+	}
+}
+
+// 시리즈를 완독 처리하면 챕터의 페이지 수를 기록에 옮긴다. 시리즈 ID만 같고 챕터는 다른 시리즈의 것인
+// 기록까지 바꾸면 숨긴 챕터의 정보가 사용자의 기록에 들어간다.
+func TestCompletingSeriesChangesOnlyItsChapters(t *testing.T) {
+	app := newLibraryAccessTestApp(t)
+	execLibraryAccessSQL(t, `INSERT INTO reading_progress(id,user_id,series_id,volume_id,chapter_id,current_page,total_pages) VALUES ('1','reader','open','open-v','open-c',1,5),('2','reader','open','secret-v','secret-c',1,5)`)
+	if status, got := libraryAccessRequest(t, app, "reader", "POST", "/series/open/complete", ""); status != 200 {
+		t.Fatalf("got status %d with body %q, want 200", status, got)
+	}
+	if got := queryLibraryAccessString(t, `SELECT group_concat(chapter_id || '=' || current_page || '/' || total_pages) FROM (SELECT * FROM reading_progress ORDER BY id)`); got != "open-c=10/10,secret-c=1/5" {
+		t.Errorf("records = %s", got)
 	}
 }
 

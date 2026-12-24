@@ -2065,8 +2065,12 @@ func (h *ProgressHandler) MarkSeriesComplete(c *fiber.Ctx) error {
 		    duration = (SELECT duration FROM chapters WHERE chapters.id = reading_progress.chapter_id),
 		    progress_percent = 100.0,
 		    updated_at = ?
-		WHERE user_id = ? AND series_id = ?
-	`, now, userID, seriesID)
+		WHERE user_id = ? AND series_id = ? AND chapter_id IN (
+			SELECT c.id FROM chapters c
+			JOIN volumes v ON c.volume_id = v.id
+			WHERE v.series_id = ?
+		)
+	`, now, userID, seriesID, seriesID)
 	if err != nil {
 		log.Printf("Failed to bulk update progress for series %s: %v", seriesID, err)
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
