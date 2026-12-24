@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gofiber/fiber/v2"
 )
@@ -79,7 +80,7 @@ func TestFileRoutesSendFileByItsName(t *testing.T) {
 	}
 }
 
-// 파일을 보내지 못할 때 라이브러리의 전체 경로가 응답에 드러나면 안 된다.
+// 파일을 보내지 못할 때 라이브러리의 전체 경로가 응답에 드러나거나, 오류 내용이 첨부 파일로 나가면 안 된다.
 func TestFileRoutesHideServerPathWhenFileCannotBeSent(t *testing.T) {
 	for _, tt := range []struct {
 		name  string
@@ -127,9 +128,42 @@ func TestFileRoutesHideServerPathWhenFileCannotBeSent(t *testing.T) {
 					if response := fmt.Sprint(resp.Header, string(body)); strings.Contains(response, dir) {
 						t.Errorf("response reveals the server path: %s", response)
 					}
+					if disposition := resp.Header.Get("Content-Disposition"); disposition != "" {
+						t.Errorf("error response is an attachment: %s", disposition)
+					}
 				})
 			}
 		})
+	}
+}
+
+// 파일을 보내지 못한 응답만 404로 바꾼다. 304와 416은 그대로 나가야 한다.
+func TestSendFileKeepsNotModifiedAndRangeStatus(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "Vol #1.pdf")
+	if err := os.WriteFile(path, []byte("book"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	app := fiber.New()
+	app.Get("/", func(c *fiber.Ctx) error { return sendFile(c, path) })
+
+	for _, tt := range []struct {
+		header string
+		value  string
+		want   int
+	}{
+		{"If-Modified-Since", time.Now().Add(time.Hour).UTC().Format(http.TimeFormat), http.StatusNotModified},
+		{"Range", "bytes=100-", http.StatusRequestedRangeNotSatisfiable},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.Header.Set(tt.header, tt.value)
+		resp, err := app.Test(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != tt.want {
+			t.Errorf("%s: got status %d, want %d", tt.header, resp.StatusCode, tt.want)
+		}
 	}
 }
 
