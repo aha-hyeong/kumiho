@@ -37,12 +37,15 @@ func TestReadProgressUnitsBatchMatchesSingle(t *testing.T) {
 		{id: "unread", pages: 100, noProgress: true},
 		{id: "wrong-series", pages: 100, currentPage: 75, totalPages: 100, wrongSeries: true},
 		{id: "wrong-series-complete", pages: 100, currentPage: 75, totalPages: 100, complete: true, wrongSeries: true},
+		// Read by both users but not requested.
+		{id: "unlisted", pages: 100, currentPage: 25, totalPages: 100},
+		{id: "unlisted-complete", pages: 100, complete: true, noProgress: true},
 		// Keep scalar conversion behavior rather than adopting Home's finite-value clamp.
 		{id: "nonfinite", duration: math.Inf(1), complete: true, noProgress: true},
 	}
 	ids := []string{"empty", "missing"}
 	for _, tc := range cases {
-		if tc.id != "wrong-series-complete" {
+		if tc.id != "wrong-series-complete" && !strings.HasPrefix(tc.id, "unlisted") {
 			ids = append(ids, tc.id)
 		}
 		homeExec(t, `INSERT INTO series(id,library_id,title,path) VALUES (?,'batch-lib',?,?)`, tc.id, tc.id, "/synthetic/"+tc.id)
@@ -64,7 +67,7 @@ func TestReadProgressUnitsBatchMatchesSingle(t *testing.T) {
 	// The completed and in-progress subtotals can be equal and must both be added.
 	homeExec(t, `INSERT INTO chapters(id,volume_id,title,chapter_number,path,page_count) VALUES ('c-partial','v-complete-only','C',2,'/synthetic/c-partial',200)`)
 	homeExec(t, `INSERT INTO reading_progress(id,user_id,series_id,volume_id,chapter_id,current_page,total_pages) VALUES ('p-partial','reader','complete-only','v-complete-only','c-partial',1,2)`)
-	// Put requested series with real records on both sides of the 400-ID boundary.
+	// Request more than 400 series, with real records at both ends of the list.
 	for len(ids) < 400 {
 		ids = append(ids, fmt.Sprintf("missing-%d", len(ids)))
 	}
@@ -130,11 +133,15 @@ func TestReadProgressBatchStartsFromUserRecords(t *testing.T) {
 			searches = append(searches, "progress by user")
 		case strings.HasPrefix(detail, "SEARCH c ") && strings.HasSuffix(detail, "(id=?)"):
 			searches = append(searches, "chapter by ID")
-		case strings.HasPrefix(detail, "SEARCH v ") && (strings.HasSuffix(detail, "(id=?)") || strings.HasSuffix(detail, "(series_id=? AND id=?)")):
+		case strings.HasPrefix(detail, "SEARCH v ") && strings.HasSuffix(detail, "(id=?)"):
 			searches = append(searches, "volume by ID")
+		case strings.HasPrefix(detail, "SEARCH v ") && strings.HasSuffix(detail, "(series_id=? AND id=?)"):
+			searches = append(searches, "volume by series and ID")
 		}
 	}
-	want := []string{"completions by user", "chapter by ID", "volume by ID", "progress by user", "chapter by ID", "volume by ID"}
+	// A completion does not name its series: finding its volume by series and ID would take
+	// one search per listed series. A progress record does, so there it takes one search.
+	want := []string{"completions by user", "chapter by ID", "volume by ID", "progress by user", "chapter by ID", "volume by series and ID"}
 	if !slices.Equal(searches, want) {
 		t.Errorf("search order = %v, want %v", searches, want)
 	}

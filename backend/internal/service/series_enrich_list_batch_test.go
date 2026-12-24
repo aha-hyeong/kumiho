@@ -21,8 +21,8 @@ func TestSeriesEnrichListBoundsQueryCount(t *testing.T) {
 	}{
 		// 표시 단위 1 + 집계 2 + 읽은 분량 1 (커버가 있으므로 썸네일 쿼리 없음)
 		{name: "measured-list-size", count: 353, total: 4},
-		// 표시 단위 1(900개 묶음) + 집계 2×2 + 읽은 분량 2
-		{name: "chunk-boundary", count: 401, total: 7},
+		// 표시 단위 1(900개 묶음) + 집계 2×2 + 읽은 분량 1
+		{name: "chunk-boundary", count: 401, total: 6},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			svc, list, counts := progressListFixture(t, tc.count)
