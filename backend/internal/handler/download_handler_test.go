@@ -25,7 +25,7 @@ import (
 	"github.com/aha-hyeong/kumiho/backend/internal/service"
 )
 
-// newDownloadTestServer 다운로드 라우트를 실제 소켓으로 띄우고 주소를 돌려준다.
+// newDownloadTestServer 파일을 보내는 라우트를 모두 실제 소켓으로 띄우고 주소를 돌려준다.
 // 요청한 사용자는 X-Test-User 헤더로 정하고, 이름이 master로 끝나면 토큰의 역할이 MASTER인 것으로 본다.
 func newDownloadTestServer(t *testing.T) string {
 	t.Helper()
@@ -95,13 +95,21 @@ func newDownloadTestServer(t *testing.T) string {
 		c.Locals("role", role)
 		return c.Next()
 	})
-	h := NewDownloadHandler(
-		service.NewAuthService(repository.NewUserRepository(), repository.NewSessionRepository(), &config.Config{}),
-		repository.NewSeriesRepository(), repository.NewVolumeRepository(), repository.NewChapterRepository(),
-	)
+	cfg := &config.Config{}
+	authService := service.NewAuthService(repository.NewUserRepository(), repository.NewSessionRepository(), cfg)
+	seriesRepo, volumeRepo, chapterRepo := repository.NewSeriesRepository(), repository.NewVolumeRepository(), repository.NewChapterRepository()
+	h := NewDownloadHandler(authService, seriesRepo, volumeRepo, chapterRepo)
 	app.Get("/series/:id", h.DownloadSeries)
 	app.Get("/volumes/:id", h.DownloadVolume)
 	app.Get("/chapters/:id", h.DownloadChapter)
+	imageHandler := NewImageHandler(repository.NewPageRepository(), chapterRepo, volumeRepo, seriesRepo, authService, cfg)
+	app.Get("/chapters/:chapterId/pdf", imageHandler.ServeChapterPDF)
+	app.Get("/chapters/:chapterId/epub", imageHandler.ServeChapterEpub)
+	app.Get("/chapters/:chapterId/audio", NewAudioHandler(chapterRepo, volumeRepo, seriesRepo, authService).GetAudioStream)
+	seriesHandler := &SeriesHandler{volumeRepo: volumeRepo, chapterRepo: chapterRepo}
+	app.Get("/volumes/:id/bgm/stream", seriesHandler.ServeVolumeBGM)
+	app.Get("/chapters/:id/bgm/stream", seriesHandler.ServeChapterBGM)
+	app.Get("/series/:id/characters/:characterId/image", NewSeriesCharacterHandler(seriesRepo, repository.NewSeriesCharacterRepository(), cfg).GetImage)
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -114,12 +122,24 @@ func newDownloadTestServer(t *testing.T) string {
 
 func downloadAs(t *testing.T, userID, url string) (*http.Response, []byte) {
 	t.Helper()
-	req, err := http.NewRequest(http.MethodGet, url, nil)
+	return requestFileAs(t, userID, http.MethodGet, url, "")
+}
+
+// requestFileAs byteRange가 비어 있지 않으면 그 범위만 요청한다. 리다이렉트는 따라가지 않고 그대로 돌려준다.
+func requestFileAs(t *testing.T, userID, method, url, byteRange string) (*http.Response, []byte) {
+	t.Helper()
+	req, err := http.NewRequest(method, url, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	req.Header.Set("X-Test-User", userID)
-	client := http.Client{Timeout: 30 * time.Second}
+	if byteRange != "" {
+		req.Header.Set("Range", byteRange)
+	}
+	client := http.Client{
+		Timeout:       30 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatal(err)

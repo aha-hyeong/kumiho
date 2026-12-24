@@ -477,7 +477,7 @@ func (h *SeriesCharacterHandler) GetImage(c *fiber.Ctx) error {
 	if strings.TrimSpace(item.ImagePath) == "" {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "image not found"})
 	}
-	return c.SendFile(item.ImagePath)
+	return sendFile(c, item.ImagePath)
 }
 
 func requestContext(c *fiber.Ctx) context.Context {

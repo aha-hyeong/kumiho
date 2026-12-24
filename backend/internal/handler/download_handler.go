@@ -280,7 +280,7 @@ func (h *DownloadHandler) DownloadChapter(c *fiber.Ctx) error {
 
 		c.Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"; filename*=UTF-8''%s", filename, encodedFilename))
 		c.Set("X-Content-Type-Options", "nosniff")
-		return c.SendFile(resolvedChapterPath)
+		return sendFile(c, resolvedChapterPath)
 	}
 
 	filename := fmt.Sprintf("%s.zip", safeTitle)
@@ -369,7 +369,7 @@ func (h *DownloadHandler) DownloadVolume(c *fiber.Ctx) error {
 
 		c.Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"; filename*=UTF-8''%s", filename, encodedFilename))
 		c.Set("X-Content-Type-Options", "nosniff")
-		return c.SendFile(resolvedVolumePath)
+		return sendFile(c, resolvedVolumePath)
 	}
 
 	// 디렉토리인 경우 Zip 스트리밍

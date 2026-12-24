@@ -1657,7 +1657,7 @@ func (h *SeriesHandler) ServeChapterBGM(c *fiber.Ctx) error {
 		c.Set("Content-Type", "audio/mp4")
 	}
 
-	return c.SendFile(bgmPath)
+	return sendFile(c, bgmPath)
 }
 
 // ServeVolumeBGM 볼륨 BGM 스트리밍
@@ -1699,7 +1699,7 @@ func (h *SeriesHandler) ServeVolumeBGM(c *fiber.Ctx) error {
 		c.Set("Content-Type", "audio/mp4")
 	}
 
-	return c.SendFile(bgmPath)
+	return sendFile(c, bgmPath)
 }
 
 // findBGMFile 볼륨 경로를 기반으로 BGM 파일 찾기
