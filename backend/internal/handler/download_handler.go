@@ -3,7 +3,6 @@ package handler
 import (
 	"archive/zip"
 	"bufio"
-	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -38,7 +37,8 @@ func NewDownloadHandler(authService *service.AuthService, seriesRepo *repository
 	}
 }
 
-// checkPermission 다운로드 권한 확인
+// checkPermission 다운로드 권한 확인. 거부할 때는 응답을 직접 쓰지 않고 *fiber.Error를 반환한다.
+// c.JSON()은 성공하면 nil을 반환하므로, 그 값을 돌려주면 호출한 쪽이 허용으로 보고 파일을 보낸다.
 func (h *DownloadHandler) checkPermission(c *fiber.Ctx) error {
 	userID := middleware.GetUserID(c)
 	log.Printf("Checking download permissions for userID: %s", userID)
@@ -46,22 +46,24 @@ func (h *DownloadHandler) checkPermission(c *fiber.Ctx) error {
 	user, err := h.authService.GetUserByID(userID)
 	if err != nil {
 		log.Printf("Failed to get user by ID: %v", err)
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to check permission"})
+		return fiber.NewError(fiber.StatusInternalServerError, "failed to check permission")
 	}
 	if user == nil {
 		log.Printf("User not found: %s", userID)
-		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": "user not found"})
+		return fiber.NewError(fiber.StatusUnauthorized, "user not found")
 	}
 
 	if user.Role != model.RoleMaster && !user.CanDownload {
 		log.Printf("User %s denied download (Role: %s, CanDownload: %v)", userID, user.Role, user.CanDownload)
-		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "download permission required"})
+		return fiber.NewError(fiber.StatusForbidden, "download permission required")
 	}
 	return nil
 }
 
 // streamDirectoryAsZip 디렉토리를 Zip으로 스트리밍 (공통 함수)
-func (h *DownloadHandler) streamDirectoryAsZip(ctx context.Context, w *bufio.Writer, targetPath string, baseRoot string) error {
+// SetBodyStreamWriter 콜백은 별도 고루틴에서 돌아, 핸들러가 끝나고 Fiber가 c를 반납한 뒤에 실행될 수 있다.
+// 그때 c를 쓰면 recover 미들웨어가 잡지 못하는 패닉으로 서버가 종료되므로, 콜백과 이 함수에서는 c를 쓰지 않는다.
+func (h *DownloadHandler) streamDirectoryAsZip(w *bufio.Writer, targetPath string, baseRoot string) error {
 	safeBasePath, err := resolvePathWithinBase(targetPath, baseRoot)
 	if err != nil {
 		return err
@@ -71,11 +73,9 @@ func (h *DownloadHandler) streamDirectoryAsZip(ctx context.Context, w *bufio.Wri
 	defer func() { _ = zipWriter.Close() }()
 
 	return filepath.Walk(safeBasePath, func(path string, info os.FileInfo, err error) error {
-		// Context 취소 확인 (타임아웃/연결종료)
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		default:
+		// 앞 파일까지 Flush하여 타임아웃을 막고, 연결이 끊겼으면 남은 파일을 읽지 않고 중단
+		if flushErr := w.Flush(); flushErr != nil {
+			return flushErr
 		}
 
 		if err != nil {
@@ -100,6 +100,11 @@ func (h *DownloadHandler) streamDirectoryAsZip(ctx context.Context, w *bufio.Wri
 		if err != nil {
 			log.Printf("Failed to get relative path for %s: %v", path, err)
 			return nil
+		}
+		// 대상이 파일 하나면(단일 파일 시리즈) 상대 경로가 "."이 되므로 라이브러리에 있는 파일명을 쓴다.
+		// path는 링크를 푼 경로라서 info.Name()은 다른 이름일 수 있다.
+		if relPath == "." {
+			relPath = filepath.Base(baseRoot)
 		}
 
 		// ZIP 내부 경로는 항상 슬래시(/) 사용 (Windows 호환성)
@@ -127,9 +132,6 @@ func (h *DownloadHandler) streamDirectoryAsZip(ctx context.Context, w *bufio.Wri
 			return nil
 		}
 		_ = fsFile.Close() // 복사 완료 후 닫기
-
-		// 주기적으로 Flush하여 타임아웃 방지
-		_ = w.Flush()
 		return nil
 	})
 }
@@ -193,7 +195,7 @@ func (h *DownloadHandler) DownloadSeries(c *fiber.Ctx) error {
 	}
 
 	c.Context().SetBodyStreamWriter(func(w *bufio.Writer) {
-		if err := h.streamDirectoryAsZip(c.Context(), w, resolvedSeriesDir, series.Path); err != nil {
+		if err := h.streamDirectoryAsZip(w, resolvedSeriesDir, series.Path); err != nil {
 			log.Printf("Failed to stream series directory as zip: %v", err)
 		}
 	})
@@ -292,7 +294,7 @@ func (h *DownloadHandler) DownloadChapter(c *fiber.Ctx) error {
 	c.Set("X-Content-Type-Options", "nosniff")
 
 	c.Context().SetBodyStreamWriter(func(w *bufio.Writer) {
-		if err := h.streamDirectoryAsZip(c.Context(), w, resolvedChapterPath, series.Path); err != nil {
+		if err := h.streamDirectoryAsZip(w, resolvedChapterPath, series.Path); err != nil {
 			log.Printf("Failed to stream chapter directory as zip: %v", err)
 		}
 	})
@@ -382,7 +384,7 @@ func (h *DownloadHandler) DownloadVolume(c *fiber.Ctx) error {
 	c.Set("X-Content-Type-Options", "nosniff")
 
 	c.Context().SetBodyStreamWriter(func(w *bufio.Writer) {
-		if err := h.streamDirectoryAsZip(c.Context(), w, resolvedVolumePath, series.Path); err != nil {
+		if err := h.streamDirectoryAsZip(w, resolvedVolumePath, series.Path); err != nil {
 			log.Printf("Failed to stream volume directory as zip: %v", err)
 		}
 	})
