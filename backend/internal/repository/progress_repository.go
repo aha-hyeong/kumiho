@@ -612,7 +612,8 @@ type DailyActivity struct {
 }
 
 // GetDailyActivity 최근 N일간의 활동량 (각 날짜별 읽은 시리즈 정보 포함)
-func (r *ReadingProgressRepository) GetDailyActivity(db database.Queryer, userID string, days int) ([]DailyActivity, error) {
+// isMaster가 아니면 시리즈 정보는 접근할 수 있는 라이브러리의 것만 넣는다. 활동량은 그대로 센다.
+func (r *ReadingProgressRepository) GetDailyActivity(db database.Queryer, userID string, days int, isMaster bool) ([]DailyActivity, error) {
 	db = database.GetQueryer(db)
 
 	// 1. 각 날짜별 총 활동량 조회
@@ -671,7 +672,7 @@ func (r *ReadingProgressRepository) GetDailyActivity(db database.Queryer, userID
 	seriesRows, err := db.Query(`
 		SELECT date, id, title, thumbnail_path
 		FROM (
-			SELECT strftime('%Y-%m-%d', cc.completed_at, 'localtime') as date, s.id, s.title, s.thumbnail_path
+			SELECT strftime('%Y-%m-%d', cc.completed_at, 'localtime') as date, s.id, s.title, s.thumbnail_path, s.library_id
 			FROM chapter_completions cc
 			JOIN chapters c ON cc.chapter_id = c.id
 			JOIN volumes v ON c.volume_id = v.id
@@ -680,16 +681,17 @@ func (r *ReadingProgressRepository) GetDailyActivity(db database.Queryer, userID
 			
 			UNION ALL
 			
-			SELECT strftime('%Y-%m-%d', rp.updated_at, 'localtime') as date, s.id, s.title, s.thumbnail_path
+			SELECT strftime('%Y-%m-%d', rp.updated_at, 'localtime') as date, s.id, s.title, s.thumbnail_path, s.library_id
 			FROM reading_progress rp
 			JOIN series s ON rp.series_id = s.id
 			LEFT JOIN chapter_completions cc ON rp.user_id = cc.user_id AND rp.chapter_id = cc.chapter_id
 			WHERE rp.user_id = ? AND rp.updated_at >= datetime('now', ?)
 			  AND cc.id IS NULL
 		)
+		WHERE ? OR library_id IN (SELECT library_id FROM user_libraries WHERE user_id = ?)
 		GROUP BY date, id
 		ORDER BY date ASC
-	`, userID, fmt.Sprintf("-%d days", days), userID, fmt.Sprintf("-%d days", days))
+	`, userID, fmt.Sprintf("-%d days", days), userID, fmt.Sprintf("-%d days", days), isMaster, userID)
 
 	if err != nil {
 		return activities, nil // 활동량 정보라도 반환
@@ -763,17 +765,19 @@ func (r *ReadingProgressRepository) GetHourlyActivity(db database.Queryer, userI
 }
 
 // GetTopSeries 가장 많이 읽은 시리즈 (읽은 시간 기준)
-func (r *ReadingProgressRepository) GetTopSeries(db database.Queryer, userID string, limit int) ([]model.Series, error) {
+// isMaster가 아니면 접근할 수 있는 라이브러리의 시리즈만 돌려준다.
+func (r *ReadingProgressRepository) GetTopSeries(db database.Queryer, userID string, limit int, isMaster bool) ([]model.Series, error) {
 	db = database.GetQueryer(db)
 	rows, err := db.Query(`
 		SELECT s.id, s.title, SUM(rp.read_time_seconds) as total_read_time
 		FROM reading_progress rp
 		JOIN series s ON rp.series_id = s.id
 		WHERE rp.user_id = ?
+		  AND (? OR s.library_id IN (SELECT library_id FROM user_libraries WHERE user_id = ?))
 		GROUP BY s.id
 		ORDER BY total_read_time DESC
 		LIMIT ?
-	`, userID, limit)
+	`, userID, isMaster, userID, limit)
 
 	if err != nil {
 		return nil, err
@@ -813,7 +817,8 @@ type RecentEnrichedProgress struct {
 }
 
 // FindRecentEnrichedByUser 최근 읽기 진행도 조회 (경로 정보 포함)
-func (r *ReadingProgressRepository) FindRecentEnrichedByUser(db database.Queryer, userID string, limit int) ([]RecentEnrichedProgress, error) {
+// isMaster가 아니면 접근할 수 있는 라이브러리의 시리즈만 돌려준다.
+func (r *ReadingProgressRepository) FindRecentEnrichedByUser(db database.Queryer, userID string, limit int, isMaster bool) ([]RecentEnrichedProgress, error) {
 	db = database.GetQueryer(db)
 	rows, err := db.Query(
 		`SELECT 
@@ -836,8 +841,9 @@ func (r *ReadingProgressRepository) FindRecentEnrichedByUser(db database.Queryer
 		 WHERE rp.user_id = ? 
 		   AND vc.id IS NULL
 		   AND rp.progress_percent < 100
+		   AND (? OR s.library_id IN (SELECT library_id FROM user_libraries WHERE user_id = ?))
 		 ORDER BY rp.updated_at DESC LIMIT ?`,
-		userID, limit,
+		userID, isMaster, userID, limit,
 	)
 	if err != nil {
 		return nil, err

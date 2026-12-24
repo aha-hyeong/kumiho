@@ -128,7 +128,7 @@ func main() {
 	seriesHandler := handler.NewSeriesHandler(seriesRepo, seriesCharacterRepo, libraryRepo, authService, volumeRepo, chapterRepo, pageRepo, completionRepo, chapterCompletionRepo, userSeriesSettingRepo, userSettingRepo, progressRepo, settingRepo, cfg, seriesEnrichSvc)
 	downloadHandler := handler.NewDownloadHandler(authService, seriesRepo, volumeRepo, chapterRepo)
 	systemHandler := handler.NewSystemHandler(settingRepo) // 추가
-	statsHandler := handler.NewStatsHandler(progressRepo, completionRepo, viewerSessionRepo)
+	statsHandler := handler.NewStatsHandler(progressRepo, completionRepo, viewerSessionRepo, authService)
 	audioHandler := handler.NewAudioHandler(chapterRepo, volumeRepo, seriesRepo, authService)
 	bookmarkRepo := repository.NewBookmarkRepository()
 	bookmarkHandler := handler.NewBookmarkHandler(bookmarkRepo, seriesRepo, volumeRepo, chapterRepo, authService)
@@ -253,6 +253,7 @@ func main() {
 
 	// 시리즈
 	series := protected.Group("/series")
+	series.Use("/:id", authMiddleware.LibraryAccess(repository.LibraryResourceSeries, "id"))
 	series.Get("/search", seriesHandler.Search)
 	series.Get("/home", seriesHandler.GetHomeSeries)
 	series.Post("/extensions/batch", seriesHandler.BatchGetExtensions)
@@ -260,18 +261,18 @@ func main() {
 	series.Patch("/:id", seriesHandler.UpdateSeries)
 	series.Post("/:id/reset-metadata", authMiddleware.MasterOnly(), seriesHandler.ResetSeriesMetadata)
 	series.Post("/:id/translate-description", authMiddleware.MasterOnly(), translationHandler.TranslateSeriesDescription)
-	series.Post("/:id/metadata/search", metadataHandler.Search)
-	series.Post("/:id/metadata/fetch", metadataHandler.Fetch)
-	series.Post("/:id/metadata/apply", metadataHandler.Apply)
+	series.Post("/:id/metadata/search", authMiddleware.MasterOnly(), metadataHandler.Search)
+	series.Post("/:id/metadata/fetch", authMiddleware.MasterOnly(), metadataHandler.Fetch)
+	series.Post("/:id/metadata/apply", authMiddleware.MasterOnly(), metadataHandler.Apply)
 	series.Get("/:id/characters", seriesCharacterHandler.List)
-	series.Post("/:id/characters", seriesCharacterHandler.Create)
-	series.Post("/:id/characters/import", seriesCharacterHandler.Import)
-	series.Post("/:id/characters/reorder", seriesCharacterHandler.Reorder)
-	series.Patch("/:id/characters/:characterId", seriesCharacterHandler.Update)
-	series.Delete("/:id/characters/:characterId", seriesCharacterHandler.Delete)
-	series.Post("/:id/characters/:characterId/image", seriesCharacterHandler.UploadImage)
-	series.Post("/:id/characters/:characterId/image/url", seriesCharacterHandler.UpdateImageURL)
-	series.Delete("/:id/characters/:characterId/image", seriesCharacterHandler.DeleteImage)
+	series.Post("/:id/characters", authMiddleware.MasterOnly(), seriesCharacterHandler.Create)
+	series.Post("/:id/characters/import", authMiddleware.MasterOnly(), seriesCharacterHandler.Import)
+	series.Post("/:id/characters/reorder", authMiddleware.MasterOnly(), seriesCharacterHandler.Reorder)
+	series.Patch("/:id/characters/:characterId", authMiddleware.MasterOnly(), seriesCharacterHandler.Update)
+	series.Delete("/:id/characters/:characterId", authMiddleware.MasterOnly(), seriesCharacterHandler.Delete)
+	series.Post("/:id/characters/:characterId/image", authMiddleware.MasterOnly(), seriesCharacterHandler.UploadImage)
+	series.Post("/:id/characters/:characterId/image/url", authMiddleware.MasterOnly(), seriesCharacterHandler.UpdateImageURL)
+	series.Delete("/:id/characters/:characterId/image", authMiddleware.MasterOnly(), seriesCharacterHandler.DeleteImage)
 	series.Get("/:id/characters/:characterId/image", seriesCharacterHandler.GetImage)
 	series.Get("/:seriesId/volumes", seriesHandler.ListVolumes)
 	series.Get("/:seriesId/chapters", seriesHandler.ListChaptersBySeries)
@@ -284,9 +285,9 @@ func main() {
 	series.Post("/:seriesId/volumes/:volumeId/complete-previous", progressHandler.MarkPreviousVolumesComplete)
 	series.Post("/:seriesId/chapters/:chapterId/complete-previous", progressHandler.MarkPreviousChaptersComplete)
 	series.Delete("/:seriesId/progress", progressHandler.ResetSeriesProgress)
-	series.Post("/:id/thumbnail", seriesHandler.UploadThumbnail)
-	series.Post("/:id/thumbnail/url", seriesHandler.DownloadThumbnail)
-	series.Delete("/:id/thumbnail", seriesHandler.DeleteThumbnail)
+	series.Post("/:id/thumbnail", authMiddleware.MasterOnly(), seriesHandler.UploadThumbnail)
+	series.Post("/:id/thumbnail/url", authMiddleware.MasterOnly(), seriesHandler.DownloadThumbnail)
+	series.Delete("/:id/thumbnail", authMiddleware.MasterOnly(), seriesHandler.DeleteThumbnail)
 	series.Get("/:id/viewer-settings", seriesHandler.GetViewerSettings)
 	series.Patch("/:id/viewer-settings", seriesHandler.UpdateViewerSettings)
 	series.Get("/:id/viewer-settings/swipe-direction", seriesHandler.GetSwipeSettings)
@@ -298,6 +299,7 @@ func main() {
 
 	// 볼륨
 	volumes := protected.Group("/volumes")
+	volumes.Use("/:id", authMiddleware.LibraryAccess(repository.LibraryResourceVolume, "id"))
 	volumes.Get("/:id", seriesHandler.GetVolume)
 	volumes.Patch("/:id", seriesHandler.UpdateVolume)
 	volumes.Post("/:id/thumbnail", seriesHandler.UploadVolumeThumbnail)
@@ -317,6 +319,7 @@ func main() {
 
 	// 챕터
 	chapters := protected.Group("/chapters")
+	chapters.Use("/:id", authMiddleware.LibraryAccess(repository.LibraryResourceChapter, "id"))
 	chapters.Get("/:id", seriesHandler.GetChapter)
 	chapters.Get("/:chapterId/pages", seriesHandler.ListPages)
 	chapters.Get("/:chapterId/pages/:pageNumber/image", imageHandler.PageImageByNumber)
@@ -338,6 +341,7 @@ func main() {
 
 	// 페이지
 	pages := protected.Group("/pages")
+	pages.Use("/:id", authMiddleware.LibraryAccess(repository.LibraryResourcePage, "id"))
 	pages.Get("/:id/image", imageHandler.GetPageImage)
 
 	// 읽기 진행도
@@ -349,7 +353,7 @@ func main() {
 
 	// 뷰어
 	viewer := protected.Group("/viewer")
-	viewer.Get("/init/:chapterId", seriesHandler.GetViewerInitData)
+	viewer.Get("/init/:chapterId", authMiddleware.LibraryAccess(repository.LibraryResourceChapter, "chapterId"), seriesHandler.GetViewerInitData)
 	viewer.Post("/start", progressHandler.StartViewing)
 	viewer.Post("/resume-check", progressHandler.ResumeCheck)
 
