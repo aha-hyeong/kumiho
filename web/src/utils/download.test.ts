@@ -12,24 +12,26 @@ let requests: string[];
 let refresh: "ok" | "refused";
 let isOffline: boolean;
 let hasCookie: boolean;
+let fileStatus: number;
 
 // access 토큰은 "valid"와 "renewed"만 받아 주는 서버. 쿠키가 있으면 토큰을 보지 않는다
 const adapter: AxiosAdapter = async (config) => {
-  requests.push(config.url!);
+  requests.push(`${config.method} ${config.baseURL ?? ""}${config.url}`);
   if (isOffline) throw new AxiosError("Network Error", AxiosError.ERR_NETWORK, config);
 
   const isRefresh = config.url!.endsWith("/auth/refresh");
   const isAccepted = isRefresh
     ? refresh === "ok"
     : hasCookie || ["Bearer valid", "Bearer renewed"].includes(String(config.headers.Authorization));
+  const status = isAccepted ? (isRefresh ? 200 : fileStatus) : 401;
   const response = {
     data: isRefresh ? { access_token: "renewed" } : {},
-    status: isAccepted ? 200 : 401,
+    status,
     statusText: "",
     headers: {},
     config,
   };
-  if (!isAccepted) throw new AxiosError("Unauthorized", undefined, config, null, response);
+  if (status !== 200) throw new AxiosError("Refused", undefined, config, null, response);
   return response;
 };
 
@@ -40,6 +42,7 @@ beforeEach(() => {
   refresh = "ok";
   isOffline = false;
   hasCookie = false;
+  fileStatus = 200;
   axios.defaults.adapter = adapter;
   api.defaults.adapter = adapter;
   vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
@@ -66,7 +69,7 @@ it("토큰이 유효하면 갱신하지 않고 내려받는다", async () => {
   await initiateDownload(url);
 
   expect(downloads).toEqual([`${url}?token=valid`]);
-  expect(requests).toEqual(["/auth/me"]);
+  expect(requests).toEqual([`head ${url}`]);
   expect(openedUrls).toEqual([]);
 });
 
@@ -94,6 +97,16 @@ it("로그인이 끝났으면 내려받지 않고 로그인 화면을 연다", a
 
   expect(downloads).toEqual([]);
   expect(openedUrls).toEqual(["/login"]);
+});
+
+it("서버가 파일을 거절하면 내려받지 않고 화면도 옮기지 않는다", async () => {
+  localStorage.setItem("access_token", "valid");
+  fileStatus = 404;
+
+  await expect(initiateDownload(url)).rejects.toThrow();
+
+  expect(downloads).toEqual([]);
+  expect(openedUrls).toEqual([]);
 });
 
 it("서버에 연결할 수 없으면 내려받지 않고 화면도 옮기지 않는다", async () => {
