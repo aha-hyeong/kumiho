@@ -69,7 +69,7 @@ func TestReadingProgressQueriesScanProjection(t *testing.T) {
 					}
 					return []model.ReadingProgress{*p}, err
 				},
-				"FindByUser":             func() ([]model.ReadingProgress, error) { return repo.FindByUser(nil, "reader") },
+				"FindByUser":             func() ([]model.ReadingProgress, error) { return repo.FindByUser(nil, "reader", true) },
 				"FindByUserAndVolume":    func() ([]model.ReadingProgress, error) { return repo.FindByUserAndVolume(nil, "reader", "root") },
 				"FindByUserAndSeriesAll": func() ([]model.ReadingProgress, error) { return repo.FindByUserAndSeriesAll(nil, "reader", "series") },
 			} {
@@ -83,6 +83,22 @@ func TestReadingProgressQueriesScanProjection(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// 한꺼번에 완독 처리한 기록은 진행률, 시각, 챕터 번호가 모두 같을 수 있다. 이때 다른 순서로 고르지 않는지
+// 드러나도록, 번호와 ID가 모두 가운데인 볼륨의 기록을 먼저 만든다.
+func TestFindByUserAndSeriesReturnsFirstOfEqualRecords(t *testing.T) {
+	seedReadingProgressQueries(t)
+	homeExec(t, `INSERT INTO volumes(id, series_id, title, volume_number, path) VALUES ('second', 'series', 'Second', 2, '/second'), ('third', 'series', 'Third', 3, '/third')`)
+	homeExec(t, `INSERT INTO chapters(id, volume_id, title, chapter_number, path) VALUES ('c-second', 'second', 'Second', 1, '/c-second'), ('c-third', 'third', 'Third', 1, '/c-third')`)
+	homeExec(t, `INSERT INTO reading_progress(id, user_id, series_id, volume_id, chapter_id, progress_percent, updated_at) VALUES
+		('p-second', 'reader', 'series', 'second', 'c-second', 100, '2026-10-01 12:30:00'),
+		('p-root', 'reader', 'series', 'root', 'c-root', 100, '2026-10-01 12:30:00'),
+		('p-third', 'reader', 'series', 'third', 'c-third', 100, '2026-10-01 12:30:00')`)
+	p, err := NewReadingProgressRepository().FindByUserAndSeries(nil, "reader", "series")
+	if err != nil || p == nil || p.ID != "p-second" {
+		t.Fatalf("got %+v, %v; want the record created first", p, err)
 	}
 }
 

@@ -177,6 +177,7 @@ func (r *ReadingProgressRepository) FindByUserAndSeries(db database.Queryer, use
 	// 1. 미완독(progress_percent < 100) 우선
 	// 2. 가장 최근 업데이트된 것 (updated_at DESC)
 	// 3. 챕터 번호가 높은 것 (c.chapter_number DESC) - 동점 시 tiebreaker
+	// 4. 먼저 만든 것 (rp.rowid) - 한꺼번에 완독 처리하면 위의 값이 모두 같을 수 있다
 	// 기록에 적힌 볼륨과 챕터는 다른 시리즈의 것일 수 있다. 이 시리즈의 챕터가 적힌 기록만 쓰고,
 	// 볼륨이 적혀 있으면 그 챕터가 속한 볼륨으로 돌려준다.
 	row := db.QueryRow(
@@ -189,7 +190,8 @@ func (r *ReadingProgressRepository) FindByUserAndSeries(db database.Queryer, use
 		 ORDER BY
 		   CASE WHEN rp.progress_percent < 100 THEN 0 ELSE 1 END ASC,
 		   rp.updated_at DESC,
-		   c.chapter_number DESC
+		   c.chapter_number DESC,
+		   rp.rowid
 		 LIMIT 1`,
 		userID, seriesID,
 	)
@@ -350,14 +352,26 @@ func (r *ReadingProgressRepository) DeleteByUserAndChapter(db database.Queryer, 
 	return err
 }
 
-// FindByUser 사용자의 모든 읽기 진행도 조회
-func (r *ReadingProgressRepository) FindByUser(db database.Queryer, userID string) ([]model.ReadingProgress, error) {
+// visibleProgressCondition 접근할 수 없는 라이브러리의 기록을 목록에서 빼는 조건. 인자는 isMaster, userID 순서다.
+// 기록(rp)에 적힌 볼륨(v)과 챕터(c)는 다른 시리즈의 것일 수 있으므로, 시리즈와 따로 확인한다.
+const visibleProgressCondition = `(? OR NOT EXISTS (
+	SELECT 1 FROM series shown
+	WHERE shown.id IN (rp.series_id, v.series_id, (SELECT series_id FROM volumes WHERE id = c.volume_id))
+	  AND shown.library_id NOT IN (SELECT library_id FROM user_libraries WHERE user_id = ?)
+))`
+
+// FindByUser 사용자의 모든 읽기 진행도 조회. isMaster가 아니면 접근할 수 없는 라이브러리의 기록을 뺀다.
+func (r *ReadingProgressRepository) FindByUser(db database.Queryer, userID string, isMaster bool) ([]model.ReadingProgress, error) {
 	db = database.GetQueryer(db)
 	rows, err := db.Query(
-		`SELECT id, user_id, series_id, volume_id, chapter_id, current_page, anchor_page, offset_ratio, total_pages,
-		 current_position, total_positions, "current_time", duration, progress_percent, device_id, device_name, current_cfi, updated_at
-		 FROM reading_progress WHERE user_id = ? ORDER BY updated_at DESC`,
-		userID,
+		`SELECT rp.id, rp.user_id, rp.series_id, rp.volume_id, rp.chapter_id, rp.current_page, rp.anchor_page, rp.offset_ratio, rp.total_pages,
+		 rp.current_position, rp.total_positions, rp.current_time, rp.duration, rp.progress_percent, rp.device_id, rp.device_name, rp.current_cfi, rp.updated_at
+		 FROM reading_progress rp
+		 LEFT JOIN chapters c ON rp.chapter_id = c.id
+		 LEFT JOIN volumes v ON rp.volume_id = v.id
+		 WHERE rp.user_id = ? AND `+visibleProgressCondition+`
+		 ORDER BY rp.updated_at DESC`,
+		userID, isMaster, userID,
 	)
 	if err != nil {
 		return nil, err
@@ -820,8 +834,7 @@ type RecentEnrichedProgress struct {
 }
 
 // FindRecentEnrichedByUser 최근 읽기 진행도 조회 (경로 정보 포함)
-// isMaster가 아니면 접근할 수 없는 라이브러리의 기록을 뺀다. 볼륨과 챕터의 제목과 경로도 돌려주는데
-// 기록에 적힌 볼륨과 챕터는 다른 시리즈의 것일 수 있으므로, 시리즈와 따로 확인한다.
+// isMaster가 아니면 접근할 수 없는 라이브러리의 기록을 뺀다.
 func (r *ReadingProgressRepository) FindRecentEnrichedByUser(db database.Queryer, userID string, limit int, isMaster bool) ([]RecentEnrichedProgress, error) {
 	db = database.GetQueryer(db)
 	rows, err := db.Query(
@@ -845,11 +858,7 @@ func (r *ReadingProgressRepository) FindRecentEnrichedByUser(db database.Queryer
 		 WHERE rp.user_id = ? 
 		   AND vc.id IS NULL
 		   AND rp.progress_percent < 100
-		   AND (? OR NOT EXISTS (
-		     SELECT 1 FROM series shown
-		     WHERE shown.id IN (rp.series_id, v.series_id, (SELECT series_id FROM volumes WHERE id = c.volume_id))
-		       AND shown.library_id NOT IN (SELECT library_id FROM user_libraries WHERE user_id = ?)
-		   ))
+		   AND `+visibleProgressCondition+`
 		 ORDER BY rp.updated_at DESC LIMIT ?`,
 		userID, isMaster, userID, limit,
 	)

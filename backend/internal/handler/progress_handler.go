@@ -1026,7 +1026,8 @@ func isViewerLeaseForeignKeyError(err error) bool {
 func (h *ProgressHandler) GetAllProgress(c *fiber.Ctx) error {
 	userID := middleware.GetUserID(c)
 
-	progressList, err := h.progressRepo.FindByUser(nil, userID)
+	isMaster := middleware.GetUserRole(c) == model.RoleMaster
+	progressList, err := h.progressRepo.FindByUser(nil, userID, isMaster)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
 			"error": "failed to fetch progress",

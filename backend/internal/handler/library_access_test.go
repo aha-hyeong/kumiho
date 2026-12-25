@@ -22,7 +22,7 @@ import (
 
 // newLibraryAccessTestApp 라이브러리 open과 secret에 시리즈, 볼륨(-v), 챕터(-c)가 하나씩 들어 있다.
 // 볼륨 ID를 시리즈로 찾는 것처럼 종류를 잘못 넘기는 실수가 드러나도록 ID를 서로 다르게 둔다.
-// reader는 open만 볼 수 있고 master는 모두 볼 수 있다. 요청한 사용자는 X-Test-User 헤더로 정한다.
+// reader는 open만, other는 secret만 볼 수 있고 master는 모두 볼 수 있다. 요청한 사용자는 X-Test-User 헤더로 정한다.
 func newLibraryAccessTestApp(t *testing.T) *fiber.App {
 	t.Helper()
 	if err := database.Connect(filepath.Join(t.TempDir(), "access.db")); err != nil {
@@ -30,9 +30,9 @@ func newLibraryAccessTestApp(t *testing.T) *fiber.App {
 	}
 	t.Cleanup(func() { _ = database.Close(); database.DB = nil })
 	execLibraryAccessSQL(t,
-		`INSERT INTO users(id,username,nickname,password_hash,role) VALUES ('master','master','master','test','MASTER'),('reader','reader','reader','test','USER')`,
+		`INSERT INTO users(id,username,nickname,password_hash,role) VALUES ('master','master','master','test','MASTER'),('reader','reader','reader','test','USER'),('other','other','other','test','USER')`,
 		`INSERT INTO libraries(id,name) VALUES ('open','Open'),('secret','Secret')`,
-		`INSERT INTO user_libraries(user_id,library_id) VALUES ('reader','open')`,
+		`INSERT INTO user_libraries(user_id,library_id) VALUES ('reader','open'),('other','secret')`,
 		`INSERT INTO series(id,library_id,title,path,extension) VALUES ('open','open','Open series','/open','TXT'),('secret','secret','Secret series','/secret','TXT')`,
 		`INSERT INTO volumes(id,series_id,title,volume_number,path) VALUES ('open-v','open','Open volume',1,'/open/v'),('secret-v','secret','Secret volume',1,'/secret/v')`,
 		`INSERT INTO chapters(id,volume_id,title,chapter_number,path,page_count) VALUES ('open-c','open-v','Open chapter',1,'/open/v/c.txt',10),('secret-c','secret-v','Secret chapter',1,'/secret/v/c.txt',10)`,
@@ -71,6 +71,7 @@ func newLibraryAccessTestApp(t *testing.T) *fiber.App {
 	app.Patch("/series/:seriesId/progress", progress.UpdateProgress)
 	app.Post("/series/:seriesId/progress/compare", progress.CompareProgress)
 	app.Post("/series/:seriesId/complete", progress.MarkSeriesComplete)
+	app.Get("/reading-progress", progress.GetAllProgress)
 	app.Get("/reading-progress/recent", progress.GetRecentProgress)
 	app.Post("/reading-progress/update", progress.UpdateProgressWSReplacement)
 	app.Post("/reading-progress/sync", progress.SyncProgress)
@@ -235,6 +236,10 @@ func TestListsLeaveOutHiddenLibraries(t *testing.T) {
 			list, _ := body["recent_progress"].([]any)
 			return titles(list, "series_title")
 		}, []string{"Secret series"}, []string{"Open series"}},
+		{"all progress", "GET", "/reading-progress", "", func(body map[string]any) []string {
+			list, _ := body["reading_progress"].([]any)
+			return titles(list, "series_id")
+		}, []string{"secret", "open"}, []string{"open"}},
 		{"top series", "GET", "/stats/personal", "", func(body map[string]any) []string {
 			list, _ := body["top_series"].([]any)
 			return titles(list, "title")
@@ -275,9 +280,9 @@ func TestListsLeaveOutHiddenLibraries(t *testing.T) {
 	}
 }
 
-// 이어 보기는 기록에 적힌 볼륨과 챕터의 제목과 경로도 보여 준다. 기록에는 서로 다른 시리즈의 ID가
-// 섞여 있을 수 있으므로, 하나라도 접근할 수 없는 라이브러리의 것이면 그 기록을 빼야 한다.
-func TestRecentChecksEveryIDOfRecord(t *testing.T) {
+// 이어 보기와 전체 진행도 목록은 기록에 적힌 볼륨과 챕터의 정보도 보여 준다. 기록에는 서로 다른 시리즈의
+// ID가 섞여 있을 수 있으므로, 하나라도 접근할 수 없는 라이브러리의 것이면 그 기록을 빼야 한다.
+func TestProgressListsCheckEveryIDOfRecord(t *testing.T) {
 	app := newLibraryAccessTestApp(t)
 	execLibraryAccessSQL(t,
 		`INSERT INTO series(id,library_id,title,path) VALUES ('other','open','Other series','/other')`,
@@ -301,10 +306,12 @@ func TestRecentChecksEveryIDOfRecord(t *testing.T) {
 				`DELETE FROM reading_progress`,
 				`INSERT INTO reading_progress(id,user_id,series_id,volume_id,chapter_id) VALUES ('1','master',`+tt.ids+`),('2','reader',`+tt.ids+`)`,
 			)
-			for userID, visible := range map[string]bool{"master": true, "reader": tt.visible} {
-				status, got := libraryAccessRequest(t, app, userID, "GET", "/reading-progress/recent", "")
-				if status != 200 || strings.Contains(got, `"series_title"`) != visible {
-					t.Errorf("%s got status %d with body %s, want the record shown: %v", userID, status, got, visible)
+			for _, path := range []string{"/reading-progress/recent", "/reading-progress"} {
+				for userID, visible := range map[string]bool{"master": true, "reader": tt.visible} {
+					status, got := libraryAccessRequest(t, app, userID, "GET", path, "")
+					if status != 200 || strings.Contains(got, `"chapter_id"`) != visible {
+						t.Errorf("%s: %s got status %d with body %s, want the record shown: %v", path, userID, status, got, visible)
+					}
 				}
 			}
 		})
