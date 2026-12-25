@@ -37,14 +37,13 @@ type listPrefetch struct {
 	hasMetrics      bool
 }
 
-// shortListSize 이하인 목록은 읽은 분량을 시리즈별로 조회한다. 묶음 조회는 목록이 짧아도
-// 사용자의 기록 전체를 읽으므로 기록이 많을수록 느리다. 시리즈별 쿼리는 이 개수를 넘지 않는다.
+// shortListSize 이하인 목록은 읽은 분량을 시리즈별로 조회할 수 있다. 시리즈별 쿼리는 이 개수를 넘지 않는다.
 const shortListSize = 20
 
 // EnrichList 시리즈 목록 전체를 보정
 // 큰 라이브러리에서도 쿼리 수가 시리즈 수에 비례하지 않도록 집계·읽은 분량을
 // 묶음으로 조회하고, 묶음 조회가 실패한 항목만 시리즈별 쿼리로 되돌아간다.
-// 짧은 목록의 읽은 분량은 처음부터 시리즈별로 조회한다(shortListSize).
+// 짧은 목록의 읽은 분량은 시리즈별 조회가 더 빠르면 처음부터 시리즈별로 조회한다.
 func (svc *SeriesEnrichService) EnrichList(seriesList []model.Series, userID string) {
 	if len(seriesList) == 0 {
 		return
@@ -68,7 +67,7 @@ func (svc *SeriesEnrichService) EnrichList(seriesList []model.Series, userID str
 	}
 	prefetch.hasMetrics = err == nil
 
-	if userID != "" && len(ids) > shortListSize {
+	if userID != "" && svc.batchesReadProgress(userID, len(ids), &prefetch) {
 		var readErr error
 		prefetch.readProgress, readErr = svc.seriesRepo.GetReadProgressBatch(nil, userID, ids)
 		if readErr != nil {
@@ -78,6 +77,30 @@ func (svc *SeriesEnrichService) EnrichList(seriesList []model.Series, userID str
 	for i := range seriesList {
 		svc.enrichSingle(&seriesList[i], userID, &prefetch)
 	}
+}
+
+// batchesReadProgress 읽은 분량을 묶음으로 조회할지 정한다. 묶음 조회는 사용자의 기록을 모두 읽고,
+// 시리즈별 조회는 목록에 있는 볼륨과 챕터를 모두 읽는다. 짧은 목록에서는 읽을 것이 적은 쪽을 고른다.
+func (svc *SeriesEnrichService) batchesReadProgress(userID string, seriesCount int, prefetch *listPrefetch) bool {
+	if seriesCount > shortListSize {
+		return true
+	}
+	if !prefetch.hasMetrics {
+		return false
+	}
+	volumes, chapters := 0, 0
+	for _, m := range prefetch.metrics {
+		volumes += m.VolumeCount
+		chapters += m.ChapterCount
+	}
+	// 걸리는 시간과 디스크에서 읽는 양을 재서 정한 비율이다. 기록 1개는 볼륨 1개나 챕터 10개와 같게 보고,
+	// 시리즈별 쿼리 한 번은 기록 10개로 본다.
+	more, err := svc.seriesRepo.HasMoreRecords(nil, userID, 10*seriesCount+volumes+chapters/10)
+	if err != nil {
+		log.Printf("failed to count reading records for user %s: %v", userID, err)
+		return false
+	}
+	return !more
 }
 
 // EnrichHomeList uses only bounded DB-backed batch lookups and skips PDF repair.

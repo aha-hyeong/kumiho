@@ -89,3 +89,20 @@ func (r *SeriesRepository) GetReadProgressBatch(q database.Queryer, userID strin
 	}
 	return result, nil
 }
+
+// HasMoreRecords reports whether the user has more than limit finished chapters and reading
+// progress records, which GetReadProgressBatch reads all. It stops counting there, so the
+// check stays cheap for a long history.
+func (r *SeriesRepository) HasMoreRecords(q database.Queryer, userID string, limit int) (bool, error) {
+	var more bool
+	err := database.GetQueryer(q).QueryRow(
+		`SELECT COUNT(*) > ?2 FROM (
+			SELECT 1 FROM chapter_completions WHERE user_id = ?1
+			UNION ALL
+			SELECT 1 FROM reading_progress WHERE user_id = ?1
+			LIMIT ?2 + 1
+		)`,
+		userID, limit,
+	).Scan(&more)
+	return more, err
+}

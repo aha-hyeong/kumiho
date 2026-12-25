@@ -352,12 +352,12 @@ func (r *ReadingProgressRepository) DeleteByUserAndChapter(db database.Queryer, 
 	return err
 }
 
-// visibleProgressCondition 접근할 수 없는 라이브러리의 기록을 목록에서 빼는 조건. 인자는 isMaster, userID 순서다.
+// visibleProgressCondition 접근할 수 없는 라이브러리의 기록을 목록에서 빼는 조건. ?1은 userID, ?2는 isMaster다.
 // 기록(rp)에 적힌 볼륨(v)과 챕터(c)는 다른 시리즈의 것일 수 있으므로, 시리즈와 따로 확인한다.
-const visibleProgressCondition = `(? OR NOT EXISTS (
+const visibleProgressCondition = `(?2 OR NOT EXISTS (
 	SELECT 1 FROM series shown
 	WHERE shown.id IN (rp.series_id, v.series_id, (SELECT series_id FROM volumes WHERE id = c.volume_id))
-	  AND shown.library_id NOT IN (SELECT library_id FROM user_libraries WHERE user_id = ?)
+	  AND shown.library_id NOT IN (SELECT library_id FROM user_libraries WHERE user_id = ?1)
 ))`
 
 // FindByUser 사용자의 모든 읽기 진행도 조회. isMaster가 아니면 접근할 수 없는 라이브러리의 기록을 뺀다.
@@ -369,9 +369,9 @@ func (r *ReadingProgressRepository) FindByUser(db database.Queryer, userID strin
 		 FROM reading_progress rp
 		 LEFT JOIN chapters c ON rp.chapter_id = c.id
 		 LEFT JOIN volumes v ON rp.volume_id = v.id
-		 WHERE rp.user_id = ? AND `+visibleProgressCondition+`
+		 WHERE rp.user_id = ?1 AND `+visibleProgressCondition+`
 		 ORDER BY rp.updated_at DESC`,
-		userID, isMaster, userID,
+		userID, isMaster,
 	)
 	if err != nil {
 		return nil, err
@@ -836,6 +836,24 @@ type RecentEnrichedProgress struct {
 // FindRecentEnrichedByUser 최근 읽기 진행도 조회 (경로 정보 포함)
 // isMaster가 아니면 접근할 수 없는 라이브러리의 기록을 뺀다.
 func (r *ReadingProgressRepository) FindRecentEnrichedByUser(db database.Queryer, userID string, limit int, isMaster bool) ([]RecentEnrichedProgress, error) {
+	// 읽는 중인 기록마다 접근 권한을 확인하면 기록이 많을 때 느리다. 확인하지 않고 최근 기록을 고른 뒤,
+	// 뺄 기록이 섞여 있을 때만 모두 확인하며 다시 고른다.
+	results, hidden, err := r.findRecentEnriched(db, userID, limit, isMaster, false)
+	if err == nil && hidden {
+		results, _, err = r.findRecentEnriched(db, userID, limit, isMaster, true)
+	}
+	return results, err
+}
+
+// findRecentEnriched 읽는 중인 기록 중 최근 limit개를 고른 뒤 그 기록의 시리즈, 볼륨, 챕터를 읽는다.
+// onlyVisible이면 접근할 수 있는 기록 중에서 고른다. 아니면 고른 기록에 접근할 수 없는 것이 있을 때 hidden만 돌려준다.
+func (r *ReadingProgressRepository) findRecentEnriched(db database.Queryer, userID string, limit int, isMaster, onlyVisible bool) (results []RecentEnrichedProgress, hidden bool, err error) {
+	joins, condition := "", ""
+	if onlyVisible {
+		joins = `LEFT JOIN chapters c ON rp.chapter_id = c.id
+			LEFT JOIN volumes v ON rp.volume_id = v.id`
+		condition = `AND ` + visibleProgressCondition
+	}
 	db = database.GetQueryer(db)
 	rows, err := db.Query(
 		`SELECT 
@@ -846,28 +864,33 @@ func (r *ReadingProgressRepository) FindRecentEnrichedByUser(db database.Queryer
 			s.title as series_title, v.title as volume_title, c.title as chapter_title,
 			s.thumbnail_path as series_thumbnail, v.thumbnail_path as volume_thumbnail,
 			s.path as series_path, v.path as volume_path, c.path as chapter_path,
-			l.library_type as library_type, v.has_audio as has_audio
+			l.library_type as library_type, v.has_audio as has_audio,
+			`+visibleProgressCondition+` as visible
 		 FROM reading_progress rp
 		 LEFT JOIN chapters c ON rp.chapter_id = c.id
 		 LEFT JOIN volumes v ON rp.volume_id = v.id
 		 LEFT JOIN series s ON rp.series_id = s.id
 		 LEFT JOIN libraries l ON s.library_id = l.id
-		 LEFT JOIN volume_completions vc 
-		   ON vc.user_id = rp.user_id 
-		   AND vc.volume_id = COALESCE(rp.volume_id, c.volume_id)
-		 WHERE rp.user_id = ? 
-		   AND vc.id IS NULL
-		   AND rp.progress_percent < 100
-		   AND `+visibleProgressCondition+`
-		 ORDER BY rp.updated_at DESC LIMIT ?`,
-		userID, isMaster, userID, limit,
+		 WHERE rp.rowid IN (
+			SELECT rp.rowid FROM reading_progress rp
+			`+joins+`
+			WHERE rp.user_id = ?1 AND rp.progress_percent < 100
+			  AND NOT EXISTS (
+				SELECT 1 FROM volume_completions vc
+				WHERE vc.user_id = rp.user_id
+				  AND vc.volume_id = COALESCE(rp.volume_id, (SELECT volume_id FROM chapters WHERE id = rp.chapter_id))
+			  )
+			  `+condition+`
+			ORDER BY rp.updated_at DESC, rp.rowid LIMIT ?3
+		 )
+		 ORDER BY rp.updated_at DESC, rp.rowid`,
+		userID, isMaster, limit,
 	)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer func() { _ = rows.Close() }()
 
-	var results []RecentEnrichedProgress
 	for rows.Next() {
 		var p RecentEnrichedProgress
 		var volID, chapID, devID, devName, currentCFI sql.NullString
@@ -880,6 +903,7 @@ func (r *ReadingProgressRepository) FindRecentEnrichedByUser(db database.Queryer
 		var seriesThumbnail, volumeThumbnail sql.NullString
 		var libraryType sql.NullString
 		var hasAudio sql.NullBool
+		var visible bool
 
 		err := rows.Scan(
 			&p.ID, &p.UserID, &p.SeriesID, &volID, &chapID, &p.CurrentPage, &anchorPage, &offsetRatio,
@@ -887,10 +911,13 @@ func (r *ReadingProgressRepository) FindRecentEnrichedByUser(db database.Queryer
 			&seriesTitle, &volumeTitle, &chapterTitle,
 			&seriesThumbnail, &volumeThumbnail,
 			&seriesPath, &volumePath, &chapterPath,
-			&libraryType, &hasAudio,
+			&libraryType, &hasAudio, &visible,
 		)
 		if err != nil {
-			return nil, err
+			return nil, false, err
+		}
+		if !visible {
+			return nil, true, nil
 		}
 
 		if volID.Valid {
@@ -969,5 +996,5 @@ func (r *ReadingProgressRepository) FindRecentEnrichedByUser(db database.Queryer
 
 		results = append(results, p)
 	}
-	return results, nil
+	return results, false, rows.Err()
 }
