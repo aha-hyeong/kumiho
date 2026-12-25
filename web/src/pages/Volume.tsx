@@ -409,7 +409,7 @@ export function VolumePage() {
             onAlert={showAlert}
             onRefresh={loadData}
             onUpdate={handleUpdate}
-            onDownload={canDownload ? handleDownloadVolume : undefined}
+            onDownload={canDownload ? () => handleDownloadVolume() : undefined}
           />
 
           {subVolumes.length > 0 && (
