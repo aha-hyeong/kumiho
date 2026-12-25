@@ -204,6 +204,9 @@ func TestDownloadRefusedWithoutPermission(t *testing.T) {
 					if disposition := resp.Header.Get("Content-Disposition"); disposition != "" {
 						t.Errorf("refused download has Content-Disposition %q", disposition)
 					}
+					if resp, _ := requestFileAs(t, tt.userID, http.MethodHead, server+path, ""); resp.StatusCode != tt.wantStatus {
+						t.Errorf("HEAD: got status %d, want %d", resp.StatusCode, tt.wantStatus)
+					}
 				})
 			}
 		})
@@ -251,6 +254,23 @@ func TestDownloadZipRepeatedly(t *testing.T) {
 				if got := readDownloadedZip(t, body); !maps.Equal(got, tt.want) {
 					t.Fatalf("download %d: zip has %q, want %q", i, got, tt.want)
 				}
+			}
+		})
+	}
+}
+
+// 웹은 HEAD로 받을 수 있는지 먼저 확인한다. 그때마다 ZIP을 만들면 파일을 헛되이 읽는다.
+func TestDownloadZipHeadDoesNotCreateZip(t *testing.T) {
+	server := newDownloadTestServer(t)
+	for _, path := range []string{"series/folder", "volumes/folder", "chapters/folder"} {
+		t.Run(path, func(t *testing.T) {
+			resp, _ := requestFileAs(t, "allowed", http.MethodHead, server+path, "")
+			if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "application/zip" {
+				t.Errorf("got status %d with content type %q", resp.StatusCode, resp.Header.Get("Content-Type"))
+			}
+			// ZIP을 만들기 시작하면 길이를 몰라 chunked로 응답한다
+			if len(resp.TransferEncoding) != 0 {
+				t.Errorf("transfer encoding = %q, want none", resp.TransferEncoding)
 			}
 		})
 	}
