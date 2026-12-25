@@ -8,6 +8,7 @@ import (
 	"github.com/aha-hyeong/kumiho/backend/internal/middleware"
 	"github.com/aha-hyeong/kumiho/backend/internal/model"
 	"github.com/aha-hyeong/kumiho/backend/internal/repository"
+	"github.com/aha-hyeong/kumiho/backend/internal/service"
 	"github.com/gofiber/fiber/v2"
 	"golang.org/x/sync/errgroup"
 )
@@ -16,17 +17,20 @@ type StatsHandler struct {
 	progressRepo      *repository.ReadingProgressRepository
 	completionRepo    *repository.VolumeCompletionRepository
 	viewerSessionRepo *repository.ViewerSessionRepository
+	authService       *service.AuthService
 }
 
 func NewStatsHandler(
 	progressRepo *repository.ReadingProgressRepository,
 	completionRepo *repository.VolumeCompletionRepository,
 	viewerSessionRepo *repository.ViewerSessionRepository,
+	authService *service.AuthService,
 ) *StatsHandler {
 	return &StatsHandler{
 		progressRepo:      progressRepo,
 		completionRepo:    completionRepo,
 		viewerSessionRepo: viewerSessionRepo,
+		authService:       authService,
 	}
 }
 
@@ -45,6 +49,7 @@ type PersonalStatsResponse struct {
 // GET /api/v1/stats/personal
 func (h *StatsHandler) GetPersonalStats(c *fiber.Ctx) error {
 	userID := middleware.GetUserID(c)
+	isMaster := middleware.GetUserRole(c) == model.RoleMaster
 	db := database.DB
 
 	var (
@@ -98,7 +103,7 @@ func (h *StatsHandler) GetPersonalStats(c *fiber.Ctx) error {
 	// 6. Daily Activity
 	g.Go(func() error {
 		var err error
-		dailyActivity, err = h.progressRepo.GetDailyActivity(db, userID, 365)
+		dailyActivity, err = h.progressRepo.GetDailyActivity(db, userID, 365, isMaster)
 		return err
 	})
 
@@ -112,7 +117,7 @@ func (h *StatsHandler) GetPersonalStats(c *fiber.Ctx) error {
 	// 8. Top Series
 	g.Go(func() error {
 		var err error
-		topSeries, err = h.progressRepo.GetTopSeries(db, userID, 5)
+		topSeries, err = h.progressRepo.GetTopSeries(db, userID, 5, isMaster)
 		return err
 	})
 
@@ -161,6 +166,10 @@ func (h *StatsHandler) UpdateReadingTime(c *fiber.Ctx) error {
 
 	if req.SeriesID == "" || req.Seconds <= 0 {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid parameters"})
+	}
+	// 챕터는 아래에서 이 시리즈에 속하는지 확인하므로 시리즈만 보면 된다.
+	if err := middleware.CheckLibraryAccess(c, h.authService, repository.LibraryResourceSeries, req.SeriesID); err != nil {
+		return err
 	}
 
 	// 최대 1회 업데이트 시간을 제한 (예: 5분)하여 조작 방지

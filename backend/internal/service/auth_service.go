@@ -520,6 +520,11 @@ func (s *AuthService) IsLibraryAllowed(userID, libraryID string) (bool, error) {
 	return false, nil
 }
 
+// IsHiddenFromUser 시리즈, 볼륨, 챕터, 페이지가 사용자에게 허용되지 않은 라이브러리에 있는지 확인
+func (s *AuthService) IsHiddenFromUser(userID string, resource repository.LibraryResource, id string) (bool, error) {
+	return s.userRepo.IsHiddenFromUser(nil, userID, resource, id)
+}
+
 // === 세션 관리 ===
 
 // GetUserSessions 유저의 활성 세션 목록 조회

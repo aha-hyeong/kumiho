@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/aha-hyeong/kumiho/backend/internal/database"
+	"github.com/aha-hyeong/kumiho/backend/internal/model"
 	"github.com/aha-hyeong/kumiho/backend/internal/repository"
 	"github.com/gofiber/fiber/v2"
 )
@@ -28,6 +29,7 @@ func TestBatchGetExtensionsPreservesSingleAndMixedFormats(t *testing.T) {
 	}
 	h := &SeriesHandler{seriesRepo: repository.NewSeriesRepository()}
 	app := fiber.New()
+	app.Use(func(c *fiber.Ctx) error { c.Locals("role", model.RoleMaster); return c.Next() })
 	app.Post("/api/v1/series/extensions/batch", h.BatchGetExtensions)
 	for _, tc := range []struct {
 		name string
