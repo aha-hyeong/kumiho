@@ -5,7 +5,6 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
-	"io/fs"
 	"net/url"
 	"path"
 	"regexp"
@@ -200,7 +199,7 @@ type epubPackage struct {
 	zip    *zip.ReadCloser
 	opf    *OpfXml
 	opfDir string
-	files  map[string]*zip.File // path.Clean한 이름으로 찾는 ZIP 안의 파일
+	files  map[string]*zip.File // indexZipFiles의 결과
 }
 
 // zipPaths 주소(href)가 가리킬 수 있는 ZIP 안의 이름을 찾아볼 순서대로 돌려준다.
@@ -215,14 +214,34 @@ func zipPaths(dir, href string) []string {
 	return []string{path.Join(dir, decodedHref), written}
 }
 
-// findFile OPF에 적힌 주소가 가리키는 파일을 찾는다. 없으면 nil을 돌려준다.
-func (p *epubPackage) findFile(href string) *zip.File {
-	for _, name := range zipPaths(p.opfDir, href) {
-		if f := p.files[name]; f != nil {
+// indexZipFiles ZIP 안의 파일을 path.Clean한 이름으로 찾을 수 있게 모은다. 폴더 항목은 뺀다.
+func indexZipFiles(r *zip.ReadCloser) map[string]*zip.File {
+	files := make(map[string]*zip.File, len(r.File))
+	for _, f := range r.File {
+		if strings.HasSuffix(f.Name, "/") {
+			continue
+		}
+		name := path.Clean(f.Name)
+		// "ch1.xhtml"과 "./ch1.xhtml"이 함께 있으면 앞의 것을 쓴다
+		if files[name] == nil || f.Name == name {
+			files[name] = f
+		}
+	}
+	return files
+}
+
+// findZipFile 주소(href)가 가리키는 파일을 찾는다. 없으면 nil을 돌려준다.
+func findZipFile(files map[string]*zip.File, dir, href string) *zip.File {
+	for _, name := range zipPaths(dir, href) {
+		if f := files[name]; f != nil {
 			return f
 		}
 	}
 	return nil
+}
+
+func (p *epubPackage) findFile(href string) *zip.File {
+	return findZipFile(p.files, p.opfDir, href)
 }
 
 // findCoverFile 표지는 대소문자가 다르게 적힌 책도 있어, 정확히 맞는 파일이 없으면 대소문자를 무시하고 찾는다.
@@ -231,18 +250,14 @@ func (p *epubPackage) findCoverFile(href string) *zip.File {
 		return f
 	}
 	for _, name := range zipPaths(p.opfDir, href) {
+		// 여러 개가 맞으면 ZIP에서 앞선 것을 쓰도록, files가 아니라 ZIP의 순서대로 본다
 		for _, f := range p.zip.File {
-			if !isZipFolder(f) && strings.EqualFold(path.Clean(f.Name), name) {
+			if fileName := path.Clean(f.Name); p.files[fileName] == f && strings.EqualFold(fileName, name) {
 				return f
 			}
 		}
 	}
 	return nil
-}
-
-// isZipFolder ZIP에는 폴더도 이름이 "/"로 끝나는 항목으로 들어 있다. path.Clean하면 파일과 구분되지 않는다.
-func isZipFolder(f *zip.File) bool {
-	return strings.HasSuffix(f.Name, "/")
 }
 
 func readPackageInfo(r *zip.ReadCloser) (*epubPackage, error) {
@@ -260,13 +275,13 @@ func readPackageInfo(r *zip.ReadCloser) (*epubPackage, error) {
 		return nil, fmt.Errorf("no rootfile found in container.xml")
 	}
 
-	var opfPath string
-	var of fs.File
-	for _, opfPath = range zipPaths("", container.Rootfiles.Rootfile[0].FullPath) {
-		if of, err = r.Open(opfPath); err == nil {
-			break
-		}
+	files := indexZipFiles(r)
+	opfPath := container.Rootfiles.Rootfile[0].FullPath
+	opfFile := findZipFile(files, "", opfPath)
+	if opfFile == nil {
+		return nil, fmt.Errorf("opf file not found: %s", opfPath)
 	}
+	of, err := opfFile.Open()
 	if err != nil {
 		return nil, fmt.Errorf("failed to open opf file (%s): %w", opfPath, err)
 	}
@@ -277,19 +292,7 @@ func readPackageInfo(r *zip.ReadCloser) (*epubPackage, error) {
 		return nil, fmt.Errorf("failed to decode opf file: %w", err)
 	}
 
-	files := make(map[string]*zip.File, len(r.File))
-	for _, f := range r.File {
-		if isZipFolder(f) {
-			continue
-		}
-		name := path.Clean(f.Name)
-		// "ch1.xhtml"과 "./ch1.xhtml"이 함께 있으면 앞의 것을 쓴다
-		if files[name] == nil || f.Name == name {
-			files[name] = f
-		}
-	}
-
-	return &epubPackage{zip: r, opf: &opf, opfDir: path.Dir(opfPath), files: files}, nil
+	return &epubPackage{zip: r, opf: &opf, opfDir: path.Dir(path.Clean(opfFile.Name)), files: files}, nil
 }
 
 func firstNonEmpty(values []string) string {

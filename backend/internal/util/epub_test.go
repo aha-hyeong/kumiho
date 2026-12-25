@@ -3,8 +3,10 @@ package util
 import (
 	"archive/zip"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -16,7 +18,8 @@ type testEpub struct {
 	files     map[string]string
 }
 
-func writeTestEpub(t *testing.T, epub testEpub) string {
+// writeTestEpub reversed는 ZIP에 넣는 순서를 뒤집는다. 이름이 겹치는 파일이 어떤 순서로 있어도 결과가 같은지 볼 때 쓴다.
+func writeTestEpub(t *testing.T, epub testEpub, reversed bool) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "book.epub")
 	file, err := os.Create(path)
@@ -36,12 +39,16 @@ func writeTestEpub(t *testing.T, epub testEpub) string {
 	for name, content := range epub.files {
 		files[name] = content
 	}
-	for name, content := range files {
+	names := slices.Sorted(maps.Keys(files))
+	if reversed {
+		slices.Reverse(names)
+	}
+	for _, name := range names {
 		entry, err := w.Create(name)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := entry.Write([]byte(content)); err != nil {
+		if _, err := entry.Write([]byte(files[name])); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -88,6 +95,10 @@ func TestEpubFindsFilesListedInOPF(t *testing.T) {
 			map[string]string{"ch1.xhtml": "chapter", "./ch1.xhtml": "wrong chapter", "cover.jpg": "cover", "./cover.jpg": "wrong cover"}}},
 		{"folder with the same name", testEpub{"content.opf", "content.opf", "ch%20one.xhtml", "Cover.jpg",
 			map[string]string{"ch%20one.xhtml": "chapter", "ch one.xhtml/": "", "cover.JPG": "cover", "cover.jpg/": ""}}},
+		{"folder with the same name as the OPF", testEpub{"Book%20One.opf", "Book%20One.opf", "ch1.xhtml", "cover.jpg",
+			map[string]string{"ch1.xhtml": "chapter", "cover.jpg": "cover", "Book One.opf/": ""}}},
+		{"cover in different case with and without ./", testEpub{"content.opf", "content.opf", "ch1.xhtml", "Cover.jpg",
+			map[string]string{"ch1.xhtml": "chapter", "cover.jpg": "cover", "./cover.jpg": "wrong cover"}}},
 		{"parent folder", testEpub{"OEBPS/package/content.opf", "OEBPS/package/content.opf", "../Text/ch%20one.xhtml", "../Images/my%20cover.jpg",
 			map[string]string{"OEBPS/Text/ch one.xhtml": "chapter", "OEBPS/Images/my cover.jpg": "cover"}}},
 		{"encoded OPF folder", testEpub{"My%20Book/content.opf", "My Book/content.opf", "ch1.xhtml", "cover.jpg",
@@ -97,19 +108,21 @@ func TestEpubFindsFilesListedInOPF(t *testing.T) {
 		{"cover in different case", testEpub{"content.opf", "content.opf", "ch1.xhtml", "Images/My%20Cover.JPG",
 			map[string]string{"ch1.xhtml": "chapter", "images/my cover.jpg": "cover"}}},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
-			path := writeTestEpub(t, tt.epub)
+		for _, reversed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/reversed=%v", tt.name, reversed), func(t *testing.T) {
+				path := writeTestEpub(t, tt.epub, reversed)
 
-			totalBytes, positions, err := CalculateEpubVirtualPositions(path)
-			if err != nil || totalBytes != int64(len("chapter")) || positions != 1 {
-				t.Errorf("positions: got %d bytes, %d positions, error %v; want the chapter only", totalBytes, positions, err)
-			}
+				totalBytes, positions, err := CalculateEpubVirtualPositions(path)
+				if err != nil || totalBytes != int64(len("chapter")) || positions != 1 {
+					t.Errorf("positions: got %d bytes, %d positions, error %v; want the chapter only", totalBytes, positions, err)
+				}
 
-			cover, mediaType, err := ExtractEpubCover(path)
-			if err != nil || string(cover) != "cover" || mediaType != "image/jpeg" {
-				t.Errorf("cover: got %q (%s), error %v", cover, mediaType, err)
-			}
-		})
+				cover, mediaType, err := ExtractEpubCover(path)
+				if err != nil || string(cover) != "cover" || mediaType != "image/jpeg" {
+					t.Errorf("cover: got %q (%s), error %v", cover, mediaType, err)
+				}
+			})
+		}
 	}
 }
 
@@ -122,7 +135,7 @@ func TestEpubCoverByNameIgnoresOPFFolder(t *testing.T) {
 		</manifest></package>`,
 		"Discover/page1.jpg":       "page",
 		"Discover/front cover.jpg": "cover",
-	}})
+	}}, false)
 	cover, _, err := ExtractEpubCover(path)
 	if err != nil || string(cover) != "cover" {
 		t.Errorf("got %q, error %v", cover, err)
@@ -132,8 +145,22 @@ func TestEpubCoverByNameIgnoresOPFFolder(t *testing.T) {
 // 웹 뷰어는 ZIP 안의 이름을 대소문자까지 맞춰 찾는다. 대소문자가 다른 본문을 세면 열 수 없는 책이 목록에 나온다.
 func TestEpubChapterNameIsCaseSensitive(t *testing.T) {
 	path := writeTestEpub(t, testEpub{"content.opf", "content.opf", "Ch1.xhtml", "cover.jpg",
-		map[string]string{"ch1.xhtml": "chapter", "cover.jpg": "cover"}})
+		map[string]string{"ch1.xhtml": "chapter", "cover.jpg": "cover"}}, false)
 	if totalBytes, _, err := CalculateEpubVirtualPositions(path); err == nil {
 		t.Errorf("got %d bytes, want an error", totalBytes)
+	}
+}
+
+func TestEpubCountsChapterListedTwiceOnce(t *testing.T) {
+	path := writeTestEpub(t, testEpub{container: "content.opf", files: map[string]string{
+		"content.opf": `<package><manifest>
+			<item id="c1" href="ch%20one.xhtml" media-type="application/xhtml+xml"/>
+			<item id="c2" href="./ch one.xhtml" media-type="application/xhtml+xml"/>
+		</manifest></package>`,
+		"ch one.xhtml": "chapter",
+	}}, false)
+	totalBytes, _, err := CalculateEpubVirtualPositions(path)
+	if err != nil || totalBytes != int64(len("chapter")) {
+		t.Errorf("got %d bytes, error %v; want the chapter once", totalBytes, err)
 	}
 }
