@@ -178,6 +178,11 @@ func TestFindRecentEnrichedByUser(t *testing.T) {
 	want("some", 2, false, "latest", "same-time-1")
 	want("all", 100, false, "latest", "same-time-1", "same-time-2", "oldest")
 
+	// 시각이 없어 읽지 못하는 기록은 접근할 수 없는 라이브러리의 것이면 목록에 영향을 주지 않는다.
+	add("hidden-without-time", "hidden", "hidden", "hidden", 50, 1)
+	homeExec(t, `UPDATE reading_progress SET updated_at = NULL WHERE id = 'hidden-without-time'`)
+	want("all with an unreadable hidden record", 100, false, "latest", "same-time-1", "same-time-2", "oldest")
+
 	// 접근할 수 없는 라이브러리의 기록이 더 최근이어도 그 앞의 기록으로 limit개를 채운다.
 	for i := range 25 {
 		add(fmt.Sprintf("hidden-%d", i), "hidden", "hidden", "hidden", 50, 6+i)
@@ -185,6 +190,12 @@ func TestFindRecentEnrichedByUser(t *testing.T) {
 	want("some with hidden", 2, false, "latest", "same-time-1")
 	want("all with hidden", 100, false, "latest", "same-time-1", "same-time-2", "oldest")
 	want("master", 2, true, "hidden-24", "hidden-23")
+	homeExec(t, `UPDATE reading_progress SET updated_at = NULL WHERE id = 'oldest'`)
+	for _, isMaster := range []bool{false, true} {
+		if _, err := NewReadingProgressRepository().FindRecentEnrichedByUser(nil, "reader", 100, isMaster); err == nil {
+			t.Errorf("an unreadable visible record is not reported, isMaster=%v", isMaster)
+		}
+	}
 
 	homeExec(t, `DELETE FROM user_libraries`)
 	want("without any library", 2, false)

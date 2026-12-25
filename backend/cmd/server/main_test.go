@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -130,9 +131,9 @@ func TestRoutePermissions(t *testing.T) {
 				t.Errorf("%s for a user without the library = %d, want 403", name, got)
 			}
 		}
-		// 시리즈는 볼 수 있지만 함께 적은 볼륨이나 챕터는 볼 수 없는 경우
+		// 시리즈는 볼 수 있지만 함께 적은 볼륨, 챕터, 캐릭터는 볼 수 없는 경우
 		mixedPath := strings.Replace(hiddenPath, "hidden-series", "open-series", 1)
-		if mixedPath != hiddenPath && (strings.Contains(mixedPath, "hidden-volumes") || strings.Contains(mixedPath, "hidden-chapters")) {
+		if mixedPath != hiddenPath && strings.Contains(mixedPath, "hidden-") {
 			if got := call(route.Method, mixedPath, token); got != fiber.StatusForbidden && got != fiber.StatusNotFound {
 				t.Errorf("%s for an item of another library = %d, want 403 or 404", name, got)
 			}
@@ -148,12 +149,25 @@ func TestRoutePermissions(t *testing.T) {
 		}
 	}
 
-	// 위에서는 검색어와 실제 설정 키를 보내지 않으므로 따로 확인한다. en은 두 라이브러리의 제목에 모두 들어 있다.
-	if got := call(fiber.MethodGet, "/api/v1/series/search?q=en", token); got != fiber.StatusOK {
-		t.Errorf("search = %d, want 200", got)
+	// 위에서는 쿼리와 실제 설정 키를 보내지 않으므로 따로 확인한다. en은 두 라이브러리의 제목에 모두 들어 있다.
+	for _, path := range []string{"/series/search?q=en", "/series/open-series/volumes?parent_id=hidden-volumes"} {
+		if got := call(fiber.MethodGet, "/api/v1"+path, token); got != fiber.StatusOK {
+			t.Errorf("%s = %d, want 200", path, got)
+		}
 	}
 	if got := call(fiber.MethodPut, "/api/v1/settings/scan_interval", token); got != fiber.StatusForbidden {
 		t.Errorf("server setting for a user = %d, want 403", got)
+	}
+	// 이미지가 없어도 404이므로, 볼 수 있는 캐릭터의 이미지는 실제로 열리는지 확인한다.
+	if got := call(fiber.MethodGet, "/api/v1/series/open-series/characters/open-characters/image", token); got != fiber.StatusOK {
+		t.Errorf("character image = %d, want 200", got)
+	}
+	// 볼 수 있는 라이브러리가 하나도 없는 사용자
+	if _, err := database.DB.Exec(`DELETE FROM user_libraries`); err != nil {
+		t.Fatal(err)
+	}
+	if got := call(fiber.MethodGet, "/api/v1/series/search?q=en", token); got != fiber.StatusOK {
+		t.Errorf("search without any library = %d, want 200", got)
 	}
 }
 
@@ -187,6 +201,7 @@ func newRouteTestApp(t *testing.T) (*fiber.App, string) {
 			`INSERT INTO libraries(id,name) VALUES (?1||'-libraries',?1)`,
 			`INSERT INTO series(id,library_id,title,path) VALUES (?1||'-series',?1||'-libraries',?1,'/'||?1)`,
 			`INSERT INTO volumes(id,series_id,title,volume_number,path) VALUES (?1||'-volumes',?1||'-series',?1,1,'/'||?1||'/v')`,
+			`INSERT INTO volumes(id,series_id,parent_id,title,volume_number,path) VALUES (?1||'-nested',?1||'-series',?1||'-volumes',?1,2,'/'||?1||'/v/n')`,
 			`INSERT INTO chapters(id,volume_id,title,chapter_number,path,page_count) VALUES (?1||'-chapters',?1||'-volumes',?1,1,'/'||?1||'/v/c.cbz',1)`,
 			`INSERT INTO pages(id,chapter_id,page_number,path) VALUES (?1||'-pages',?1||'-chapters',1,'1.jpg')`,
 		} {
@@ -194,6 +209,13 @@ func newRouteTestApp(t *testing.T) (*fiber.App, string) {
 				t.Fatal(err)
 			}
 		}
+	}
+	image := filepath.Join(dir, "character.jpg")
+	if err := os.WriteFile(image, []byte("image"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.DB.Exec(`INSERT INTO series_characters(id,series_id,name,normalized_name,image_path) SELECT title||'-characters',id,title,title,? FROM series`, image); err != nil {
+		t.Fatal(err)
 	}
 
 	cfg := &config.Config{DataDir: dir, PluginDir: filepath.Join(dir, "plugins"), JWTSecret: "test-secret"}

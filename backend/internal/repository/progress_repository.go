@@ -837,9 +837,9 @@ type RecentEnrichedProgress struct {
 // isMaster가 아니면 접근할 수 없는 라이브러리의 기록을 뺀다.
 func (r *ReadingProgressRepository) FindRecentEnrichedByUser(db database.Queryer, userID string, limit int, isMaster bool) ([]RecentEnrichedProgress, error) {
 	// 읽는 중인 기록마다 접근 권한을 확인하면 기록이 많을 때 느리다. 확인하지 않고 최근 기록을 고른 뒤,
-	// 뺄 기록이 섞여 있을 때만 모두 확인하며 다시 고른다.
+	// 뺄 기록이 섞여 있을 때만 모두 확인하며 다시 고른다. 읽지 못한 기록도 뺄 기록일 수 있으므로 오류가 나도 다시 고른다.
 	results, hidden, err := r.findRecentEnriched(db, userID, limit, isMaster, false)
-	if err == nil && hidden {
+	if err != nil || hidden {
 		results, _, err = r.findRecentEnriched(db, userID, limit, isMaster, true)
 	}
 	return results, err
