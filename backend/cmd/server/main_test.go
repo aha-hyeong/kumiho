@@ -87,6 +87,7 @@ var (
 // 미들웨어로 응답하는 경로(app.Use, app.Static)는 라우트 목록에 없어 확인하지 못한다.
 func TestRoutePermissions(t *testing.T) {
 	app, token := newRouteTestApp(t)
+	notShown := `"hidden-` // 응답에 나오면 안 되는 ID
 	call := func(method, path, token string) int {
 		t.Helper()
 		body := strings.NewReader(`{"value":"60"}`) // 설정만 쓰는 값이고, 다른 라우트에는 빈 본문과 같다.
@@ -104,8 +105,8 @@ func TestRoutePermissions(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s %s: %v", method, path, err)
 		}
-		if strings.Contains(string(answer), `"hidden-`) {
-			t.Errorf("%s %s shows an item of the hidden library: %s", method, path, answer)
+		if strings.Contains(string(answer), notShown) {
+			t.Errorf("%s %s shows an item of a library the user cannot see: %s", method, path, answer)
 		}
 		return resp.StatusCode
 	}
@@ -162,7 +163,8 @@ func TestRoutePermissions(t *testing.T) {
 	if got := call(fiber.MethodGet, "/api/v1/series/open-series/characters/open-characters/image", token); got != fiber.StatusOK {
 		t.Errorf("character image = %d, want 200", got)
 	}
-	// 볼 수 있는 라이브러리가 하나도 없는 사용자
+	// 볼 수 있는 라이브러리가 하나도 없는 사용자에게는 두 라이브러리의 시리즈가 모두 나오지 않아야 한다.
+	notShown = `-series"`
 	if _, err := database.DB.Exec(`DELETE FROM user_libraries`); err != nil {
 		t.Fatal(err)
 	}
