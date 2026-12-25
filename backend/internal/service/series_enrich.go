@@ -37,9 +37,14 @@ type listPrefetch struct {
 	hasMetrics      bool
 }
 
+// shortListSize 이하인 목록은 읽은 분량을 시리즈별로 조회한다. 묶음 조회는 목록이 짧아도
+// 사용자의 기록 전체를 읽으므로 기록이 많을수록 느리다. 시리즈별 쿼리는 이 개수를 넘지 않는다.
+const shortListSize = 20
+
 // EnrichList 시리즈 목록 전체를 보정
 // 큰 라이브러리에서도 쿼리 수가 시리즈 수에 비례하지 않도록 집계·읽은 분량을
 // 묶음으로 조회하고, 묶음 조회가 실패한 항목만 시리즈별 쿼리로 되돌아간다.
+// 짧은 목록의 읽은 분량은 처음부터 시리즈별로 조회한다(shortListSize).
 func (svc *SeriesEnrichService) EnrichList(seriesList []model.Series, userID string) {
 	if len(seriesList) == 0 {
 		return
@@ -63,7 +68,7 @@ func (svc *SeriesEnrichService) EnrichList(seriesList []model.Series, userID str
 	}
 	prefetch.hasMetrics = err == nil
 
-	if userID != "" {
+	if userID != "" && len(ids) > shortListSize {
 		var readErr error
 		prefetch.readProgress, readErr = svc.seriesRepo.GetReadProgressBatch(nil, userID, ids)
 		if readErr != nil {
