@@ -44,6 +44,35 @@ func main() {
 	}
 	defer func() { _ = database.Close() }()
 
+	app, fileScanner := newApp(ctx, cfg)
+	defer fileScanner.StopScheduler()
+	defer fileScanner.StopWatcher()
+
+	// 시그널 핸들링 (graceful shutdown)
+	go func() {
+		sigChan := make(chan os.Signal, 1)
+		signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
+		<-sigChan
+
+		log.Println("Shutting down server...")
+		cancel() // 컨텍스트 취소로 백그라운드 작업(스캐너 등) 중단
+
+		if err := app.Shutdown(); err != nil {
+			log.Printf("Error shutting down server: %v", err)
+		}
+	}()
+
+	// 서버 시작
+	addr := fmt.Sprintf(":%s", cfg.Port)
+	log.Printf("🦊 Kumiho server starting on %s", addr)
+
+	if err := app.Listen(addr); err != nil {
+		log.Fatalf("Failed to start server: %v", err)
+	}
+}
+
+// newApp 연결된 데이터베이스로 서비스와 핸들러를 만들고 모든 라우트를 등록한다.
+func newApp(ctx context.Context, cfg *config.Config) (*fiber.App, *scanner.Scanner) {
 	// 리포지토리 초기화
 	userRepo := repository.NewUserRepository()
 	libraryRepo := repository.NewLibraryRepository()
@@ -71,8 +100,6 @@ func main() {
 
 	// 스캐너 초기화
 	fileScanner := scanner.NewScanner(libraryRepo, seriesRepo, volumeRepo, chapterRepo, pageRepo, settingRepo, cfg)
-	defer fileScanner.StopScheduler()
-	defer fileScanner.StopWatcher()
 
 	// 서버 재시작으로 잔류한 SCANNING 상태 초기화
 	if err := fileScanner.ResetStaleScanStates(); err != nil {
@@ -406,25 +433,6 @@ func main() {
 			NotFoundFile: "index.html", // SPA Refresh 대응
 		})(c)
 	})
-	// 시그널 핸들링 (graceful shutdown)
-	go func() {
-		sigChan := make(chan os.Signal, 1)
-		signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
-		<-sigChan
 
-		log.Println("Shutting down server...")
-		cancel() // 컨텍스트 취소로 백그라운드 작업(스캐너 등) 중단
-
-		if err := app.Shutdown(); err != nil {
-			log.Printf("Error shutting down server: %v", err)
-		}
-	}()
-
-	// 서버 시작
-	addr := fmt.Sprintf(":%s", cfg.Port)
-	log.Printf("🦊 Kumiho server starting on %s", addr)
-
-	if err := app.Listen(addr); err != nil {
-		log.Fatalf("Failed to start server: %v", err)
-	}
+	return app, fileScanner
 }

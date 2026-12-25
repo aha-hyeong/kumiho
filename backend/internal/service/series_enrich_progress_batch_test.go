@@ -119,24 +119,51 @@ func progressListFixture(t testing.TB, count int) (*SeriesEnrichService, []model
 	return NewSeriesEnrichService(repo, repository.NewChapterRepository(), repository.NewVolumeRepository()), list, counts
 }
 
+// finishOtherChapters adds chapters the reader has finished in a series outside the list.
+func finishOtherChapters(t testing.TB, count int) {
+	t.Helper()
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := database.DB.Exec(query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO series(id,library_id,title,path) VALUES ('other','list-lib','Other','/synthetic/other')`)
+	exec(`INSERT INTO volumes(id,series_id,title,volume_number,path) VALUES ('v-other','other','V',1,'/synthetic/v-other')`)
+	exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n)
+		INSERT INTO chapters(id,volume_id,title,chapter_number,path,page_count)
+		SELECT 'c-other-'||i,'v-other','C',i,'/synthetic/c-other-'||i,100 FROM n LIMIT ?`, count)
+	exec(`INSERT INTO chapter_completions(id,user_id,chapter_id) SELECT 'done-'||id,'list-reader',id FROM chapters WHERE volume_id='v-other'`)
+}
+
 func TestSeriesEnrichListBatchesReadProgress(t *testing.T) {
+	// The fixture has one volume, one chapter and one progress record per series, so a full short list
+	// switches when the reader has finished this many other chapters.
+	limit := 10*shortListSize + shortListSize + shortListSize/10 - shortListSize
 	for _, tc := range []struct {
-		name                         string
-		count, failAt, batch, scalar int
-		anonymous, single            bool
+		name                                   string
+		count, finished, failAt, batch, scalar int
+		anonymous, single                      bool
+		failContains                           string
 	}{
 		{name: "measured-list-size", count: 353, batch: 1},
 		{name: "over-400-series", count: 401, batch: 1},
-		{name: "short-list-stays-scalar", count: shortListSize, scalar: shortListSize},
-		{name: "over-short-list", count: shortListSize + 1, batch: 1},
+		{name: "short-list-short-history", count: shortListSize, finished: limit, batch: 1},
+		{name: "short-list-long-history", count: shortListSize, finished: limit + 1, scalar: shortListSize},
+		{name: "one-series-short-history", count: 1, finished: 10, batch: 1},
+		{name: "one-series-long-history", count: 1, finished: 11, scalar: 1},
+		{name: "over-short-list-long-history", count: shortListSize + 1, finished: limit * 2, batch: 1},
 		{name: "batch-failure-falls-back", count: shortListSize + 1, failAt: 1, batch: 1, scalar: shortListSize + 1},
+		{name: "count-failure-stays-scalar", count: 3, failContains: "SELECT COUNT(*) > ?2", scalar: 3},
+		{name: "metrics-failure-stays-scalar", count: 3, failContains: "SELECT series_id, COUNT(*) FROM volumes", scalar: 3},
 		{name: "no-user-preserves-existing-value", count: 3, anonymous: true},
 		{name: "empty-list"},
 		{name: "single-series-stays-scalar", count: 1, single: true, scalar: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			svc, list, counts := progressListFixture(t, tc.count)
-			counts.failAtBatch = tc.failAt
+			finishOtherChapters(t, tc.finished)
+			*counts = progressQueryCounts{failAtBatch: tc.failAt, failContains: tc.failContains}
 			user := "list-reader"
 			wantRead := 25
 			if tc.anonymous {

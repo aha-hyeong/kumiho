@@ -13,16 +13,18 @@ import (
 	"github.com/aha-hyeong/kumiho/backend/internal/util"
 )
 
-// 라이브러리 목록 보정은 시리즈 수와 무관하게 묶음 수만큼만 쿼리해야 한다. 짧은 목록의
-// 읽은 분량만 시리즈별로 조회하며, 그 수는 shortListSize를 넘지 않는다.
+// 라이브러리 목록 보정은 시리즈 수와 무관하게 묶음 수만큼만 쿼리해야 한다. 기록이 많은 사용자의
+// 짧은 목록만 읽은 분량을 시리즈별로 조회하며, 그 수는 shortListSize를 넘지 않는다.
 // 시리즈마다 쿼리하면 큰 라이브러리를 처음 열 때 NAS에서 프록시 타임아웃을 넘긴다.
 func TestSeriesEnrichListBoundsQueryCount(t *testing.T) {
 	for _, tc := range []struct {
-		name         string
-		count, total int
+		name                   string
+		count, finished, total int
 	}{
-		// 표시 단위 1 + 집계 2 + 시리즈별 읽은 분량
-		{name: "short-list", count: shortListSize, total: 3 + shortListSize},
+		// 표시 단위 1 + 집계 2 + 기록 수 확인 1 + 읽은 분량 1
+		{name: "short-list", count: shortListSize, total: 5},
+		// 표시 단위 1 + 집계 2 + 기록 수 확인 1 + 시리즈별 읽은 분량
+		{name: "short-list-long-history", count: shortListSize, finished: 1000, total: 4 + shortListSize},
 		// 표시 단위 1 + 집계 2 + 읽은 분량 1 (커버가 있으므로 썸네일 쿼리 없음)
 		{name: "measured-list-size", count: 353, total: 4},
 		// 표시 단위 1(900개 묶음) + 집계 2×2 + 읽은 분량 1
@@ -30,6 +32,8 @@ func TestSeriesEnrichListBoundsQueryCount(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			svc, list, counts := progressListFixture(t, tc.count)
+			finishOtherChapters(t, tc.finished)
+			*counts = progressQueryCounts{}
 			svc.EnrichList(list, "list-reader")
 			if counts.total != tc.total {
 				t.Errorf("EnrichList executed %d queries for %d series, want %d", counts.total, tc.count, tc.total)
