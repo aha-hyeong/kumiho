@@ -345,17 +345,23 @@ export function VolumePage() {
       isOpen: true,
       type: "info",
       message: t("series.alert.download_volume_confirm", { title: targetTitle }),
-      onConfirm: () => {
+      onConfirm: async () => {
         try {
-          const url = downloadAPI.getVolumeUrl(targetId);
-          initiateDownload(url);
+          await initiateDownload(downloadAPI.getVolumeUrl(targetId));
           closeAlert();
-        } catch (error: unknown) {
-          const err = error as { message?: string };
-          showAlert(err.message || t("series.alert.download_failed"), "error");
+        } catch {
+          showAlert(t("series.alert.download_failed"), "error");
         }
       },
     });
+  };
+
+  const handleDownloadChapter = async (chapterId: string) => {
+    try {
+      await initiateDownload(downloadAPI.getChapterUrl(chapterId));
+    } catch {
+      showAlert(t("series.alert.download_failed"), "error");
+    }
   };
 
   const handleUpdate = (updated: Volume | Series) => {
@@ -610,8 +616,8 @@ export function VolumePage() {
                                 className={styles.chapterMenuItem}
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  initiateDownload(downloadAPI.getChapterUrl(chapter.id));
                                   setActiveMenuChapterId(null);
+                                  void handleDownloadChapter(chapter.id);
                                 }}
                               >
                                 <Download size={16} />
