@@ -73,11 +73,12 @@ it("토큰이 유효하면 갱신하지 않고 내려받는다", async () => {
   expect(openedUrls).toEqual([]);
 });
 
-it("토큰이 만료됐으면 갱신한 토큰으로 내려받는다", async () => {
+it("토큰이 만료됐으면 갱신한 토큰으로 다시 확인하고 내려받는다", async () => {
   localStorage.setItem("access_token", "expired");
 
   await initiateDownload(url);
 
+  expect(requests).toEqual([`head ${url}`, "post /api/v1/auth/refresh", `head ${url}`]);
   expect(downloads).toEqual([`${url}?token=renewed`]);
 });
 
@@ -99,8 +100,8 @@ it("로그인이 끝났으면 내려받지 않고 로그인 화면을 연다", a
   expect(openedUrls).toEqual(["/login"]);
 });
 
-it("서버가 파일을 거절하면 내려받지 않고 화면도 옮기지 않는다", async () => {
-  localStorage.setItem("access_token", "valid");
+it.each(["valid", "expired"])("서버가 파일을 거절하면 내려받지 않고 화면도 옮기지 않는다 (토큰: %s)", async (token) => {
+  localStorage.setItem("access_token", token);
   fileStatus = 404;
 
   await expect(initiateDownload(url)).rejects.toThrow();

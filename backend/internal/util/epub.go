@@ -5,6 +5,7 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/url"
 	"path"
 	"regexp"
@@ -91,16 +92,14 @@ func CalculateEpubVirtualPositions(epubPath string) (int64, int, error) {
 
 	// 3. HTML/XHTML 파일들의 용량 합계 계산
 	var totalBytes int64
-	htmlFiles := make(map[string]bool)
+	counted := make(map[*zip.File]bool)
 	for _, item := range pkg.opf.Manifest.Item {
 		mt := strings.ToLower(item.MediaType)
-		if mt == "application/xhtml+xml" || mt == "text/html" {
-			htmlFiles[pkg.zipPath(item.Href)] = true
+		if mt != "application/xhtml+xml" && mt != "text/html" {
+			continue
 		}
-	}
-
-	for _, f := range r.File {
-		if htmlFiles[path.Clean(f.Name)] {
+		if f := pkg.findFile(item.Href); f != nil && !counted[f] {
+			counted[f] = true
 			totalBytes += int64(f.UncompressedSize64)
 		}
 	}
@@ -145,8 +144,10 @@ func ExtractEpubMetadata(epubPath string) (*EpubMetadata, error) {
 
 	coverHref, coverMediaType := findCoverItem(opf)
 	if coverHref != "" {
-		meta.CoverPathInZip = pkg.zipPath(coverHref)
-		meta.CoverMediaType = coverMediaType
+		if f := pkg.findCoverFile(coverHref); f != nil {
+			meta.CoverPathInZip = f.Name
+			meta.CoverMediaType = coverMediaType
+		}
 	}
 
 	// 일부 EPUB은 식별자에 ISBN이 없어서 저작권 페이지에서 보강
@@ -177,48 +178,66 @@ func ExtractEpubCover(epubPath string) ([]byte, string, error) {
 	if coverHref == "" {
 		return nil, "", fmt.Errorf("cover not found in epub metadata")
 	}
-	coverPath := pkg.zipPath(coverHref)
-
-	for _, f := range r.File {
-		if !strings.EqualFold(path.Clean(f.Name), coverPath) {
-			continue
-		}
-		rc, err := f.Open()
-		if err != nil {
-			return nil, "", err
-		}
-		defer rc.Close()
-		b, err := io.ReadAll(rc)
-		if err != nil {
-			return nil, "", err
-		}
-		return b, coverMediaType, nil
+	f := pkg.findCoverFile(coverHref)
+	if f == nil {
+		return nil, "", fmt.Errorf("cover file not found: %s", coverHref)
 	}
 
-	return nil, "", fmt.Errorf("cover file not found: %s", coverPath)
+	rc, err := f.Open()
+	if err != nil {
+		return nil, "", err
+	}
+	defer rc.Close()
+	b, err := io.ReadAll(rc)
+	if err != nil {
+		return nil, "", err
+	}
+	return b, coverMediaType, nil
 }
 
-// epubPackage EPUB의 OPF와, OPF에 적힌 주소를 ZIP 안의 이름으로 바꾸는 데 필요한 정보
+// epubPackage EPUB의 OPF와, OPF에 적힌 주소로 ZIP 안의 파일을 찾는 데 필요한 정보
 type epubPackage struct {
-	opf      *OpfXml
-	opfDir   string
-	zipNames map[string]bool // ZIP 안의 이름. 앞의 "./"를 떼고 소문자로 바꿨다
+	zip    *zip.ReadCloser
+	opf    *OpfXml
+	opfDir string
+	files  map[string]*zip.File // path.Clean한 이름으로 찾는 ZIP 안의 파일
 }
 
-// zipPath OPF에 적힌 주소(href)가 가리키는 ZIP 안의 이름을 돌려준다. path.Clean한 이름과 비교해야 한다.
-func (p *epubPackage) zipPath(href string) string {
-	return resolveZipPath(p.zipNames, p.opfDir, href)
+// zipPaths 주소(href)가 가리킬 수 있는 ZIP 안의 이름을 찾아볼 순서대로 돌려준다.
+// EPUB 안에 적힌 주소에서는 "ch one.xhtml"이 "ch%20one.xhtml"이므로 푼 이름을 먼저 찾는다.
+// 이름에 실제로 "%20"이 들어 있는 책도 있어, 적힌 그대로의 이름이 그다음이다.
+func zipPaths(dir, href string) []string {
+	written := path.Join(dir, href)
+	decodedHref, err := url.PathUnescape(href)
+	if err != nil {
+		return []string{written}
+	}
+	return []string{path.Join(dir, decodedHref), written}
 }
 
-// resolveZipPath EPUB 안에 적힌 주소에서는 "ch one.xhtml"이 "ch%20one.xhtml"이므로, 풀어야 ZIP 안의 이름과 맞는다.
-// 이름에 실제로 "%20"이 들어 있는 책도 있어, 푼 이름이 ZIP에 없으면 적힌 그대로 쓴다.
-func resolveZipPath(zipNames map[string]bool, dir, href string) string {
-	if decodedHref, err := url.PathUnescape(href); err == nil {
-		if decoded := path.Join(dir, decodedHref); zipNames[strings.ToLower(decoded)] {
-			return decoded
+// findFile OPF에 적힌 주소가 가리키는 파일을 찾는다. 없으면 nil을 돌려준다.
+func (p *epubPackage) findFile(href string) *zip.File {
+	for _, name := range zipPaths(p.opfDir, href) {
+		if f := p.files[name]; f != nil {
+			return f
 		}
 	}
-	return path.Join(dir, href)
+	return nil
+}
+
+// findCoverFile 표지는 대소문자가 다르게 적힌 책도 있어, 정확히 맞는 파일이 없으면 대소문자를 무시하고 찾는다.
+func (p *epubPackage) findCoverFile(href string) *zip.File {
+	if f := p.findFile(href); f != nil {
+		return f
+	}
+	for _, name := range zipPaths(p.opfDir, href) {
+		for _, f := range p.zip.File {
+			if strings.EqualFold(path.Clean(f.Name), name) {
+				return f
+			}
+		}
+	}
+	return nil
 }
 
 func readPackageInfo(r *zip.ReadCloser) (*epubPackage, error) {
@@ -236,23 +255,33 @@ func readPackageInfo(r *zip.ReadCloser) (*epubPackage, error) {
 		return nil, fmt.Errorf("no rootfile found in container.xml")
 	}
 
-	zipNames := make(map[string]bool, len(r.File))
-	for _, f := range r.File {
-		zipNames[strings.ToLower(path.Clean(f.Name))] = true
+	var opfPath string
+	var of fs.File
+	for _, opfPath = range zipPaths("", container.Rootfiles.Rootfile[0].FullPath) {
+		if of, err = r.Open(opfPath); err == nil {
+			break
+		}
 	}
-	opfPath := resolveZipPath(zipNames, "", container.Rootfiles.Rootfile[0].FullPath)
-
-	var opf OpfXml
-	of, err := r.Open(opfPath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open opf file (%s): %w", opfPath, err)
 	}
 	defer of.Close()
+
+	var opf OpfXml
 	if err := xml.NewDecoder(of).Decode(&opf); err != nil {
 		return nil, fmt.Errorf("failed to decode opf file: %w", err)
 	}
 
-	return &epubPackage{opf: &opf, opfDir: path.Dir(opfPath), zipNames: zipNames}, nil
+	files := make(map[string]*zip.File, len(r.File))
+	for _, f := range r.File {
+		name := path.Clean(f.Name)
+		// "ch1.xhtml"과 "./ch1.xhtml"이 함께 있으면 앞의 것을 쓴다
+		if files[name] == nil || f.Name == name {
+			files[name] = f
+		}
+	}
+
+	return &epubPackage{zip: r, opf: &opf, opfDir: path.Dir(opfPath), files: files}, nil
 }
 
 func firstNonEmpty(values []string) string {

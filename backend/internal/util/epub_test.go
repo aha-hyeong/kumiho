@@ -80,6 +80,12 @@ func TestEpubFindsFilesListedInOPF(t *testing.T) {
 			map[string]string{"./ch one.xhtml": "chapter", "./cover.jpg": "cover"}}},
 		{"decoded name wins when both exist", testEpub{"content.opf", "content.opf", "ch%20one.xhtml", "my%20cover.jpg",
 			map[string]string{"ch one.xhtml": "chapter", "my cover.jpg": "cover", "ch%20one.xhtml": "wrong chapter", "my%20cover.jpg": "wrong cover"}}},
+		{"decoded name exists only in different case", testEpub{"content.opf", "content.opf", "ch%20one.xhtml", "my%20cover.jpg",
+			map[string]string{"ch%20one.xhtml": "chapter", "my%20cover.jpg": "cover", "Ch one.xhtml": "wrong chapter", "My cover.jpg": "wrong cover"}}},
+		{"decoded OPF name exists only in different case", testEpub{"My%20Book/content.opf", "My%20Book/content.opf", "ch1.xhtml", "cover.jpg",
+			map[string]string{"My%20Book/ch1.xhtml": "chapter", "My%20Book/cover.jpg": "cover", "my book/content.opf": "wrong OPF"}}},
+		{"same name with and without ./", testEpub{"content.opf", "content.opf", "ch1.xhtml", "cover.jpg",
+			map[string]string{"ch1.xhtml": "chapter", "./ch1.xhtml": "wrong chapter", "cover.jpg": "cover", "./cover.jpg": "wrong cover"}}},
 		{"parent folder", testEpub{"OEBPS/package/content.opf", "OEBPS/package/content.opf", "../Text/ch%20one.xhtml", "../Images/my%20cover.jpg",
 			map[string]string{"OEBPS/Text/ch one.xhtml": "chapter", "OEBPS/Images/my cover.jpg": "cover"}}},
 		{"encoded OPF folder", testEpub{"My%20Book/content.opf", "My Book/content.opf", "ch1.xhtml", "cover.jpg",
@@ -118,5 +124,14 @@ func TestEpubCoverByNameIgnoresOPFFolder(t *testing.T) {
 	cover, _, err := ExtractEpubCover(path)
 	if err != nil || string(cover) != "cover" {
 		t.Errorf("got %q, error %v", cover, err)
+	}
+}
+
+// 웹 뷰어는 ZIP 안의 이름을 대소문자까지 맞춰 찾는다. 대소문자가 다른 본문을 세면 열 수 없는 책이 목록에 나온다.
+func TestEpubChapterNameIsCaseSensitive(t *testing.T) {
+	path := writeTestEpub(t, testEpub{"content.opf", "content.opf", "Ch1.xhtml", "cover.jpg",
+		map[string]string{"ch1.xhtml": "chapter", "cover.jpg": "cover"}})
+	if totalBytes, _, err := CalculateEpubVirtualPositions(path); err == nil {
+		t.Errorf("got %d bytes, want an error", totalBytes)
 	}
 }
