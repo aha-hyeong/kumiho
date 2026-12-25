@@ -67,7 +67,9 @@ func newLibraryAccessTestApp(t *testing.T) *fiber.App {
 	app.Post("/series/extensions/batch", series.BatchGetExtensions)
 	app.Patch("/series/:id", series.UpdateSeries)
 	progress := NewProgressHandler(progressRepo, viewerSessionRepo, seriesRepo, auth, volumeRepo, chapterRepo, completionRepo, repository.NewChapterCompletionRepository(), sse.NewHub(), enrich, libraryRepo, settingRepo)
+	app.Get("/series/:seriesId/progress", progress.GetProgress)
 	app.Patch("/series/:seriesId/progress", progress.UpdateProgress)
+	app.Post("/series/:seriesId/progress/compare", progress.CompareProgress)
 	app.Post("/series/:seriesId/complete", progress.MarkSeriesComplete)
 	app.Get("/reading-progress/recent", progress.GetRecentProgress)
 	app.Post("/reading-progress/update", progress.UpdateProgressWSReplacement)
@@ -306,6 +308,35 @@ func TestRecentChecksEveryIDOfRecord(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// 화면은 시리즈의 진행도가 알려 주는 챕터를 연다. 시리즈 ID만 같고 챕터는 다른 시리즈의 것인 기록을 쓰면
+// 숨긴 권과 화의 번호가 나가고, 시리즈를 열 때 접근할 수 없는 챕터로 이동한다.
+func TestSeriesProgressUsesOnlyItsChapters(t *testing.T) {
+	app := newLibraryAccessTestApp(t)
+	execLibraryAccessSQL(t,
+		`UPDATE volumes SET volume_number = 321 WHERE id = 'secret-v'`,
+		`UPDATE chapters SET chapter_number = 654 WHERE id = 'secret-c'`,
+		`INSERT INTO reading_progress(id,user_id,series_id,volume_id,chapter_id,current_page,updated_at) VALUES
+			('1','reader','open','secret-v','open-c',7,datetime('now','-1 day')),
+			('2','reader','open','secret-v','secret-c',8,datetime('now'))`,
+	)
+	for method, path := range map[string]string{"GET": "/series/open/progress", "POST": "/series/open/progress/compare"} {
+		status, got := libraryAccessRequest(t, app, "reader", method, path, `{}`)
+		if status != 200 {
+			t.Errorf("%s got status %d with body %s, want 200", path, status, got)
+		}
+		for _, want := range []string{`"current_page":7`, `"volume_id":"open-v"`, `"chapter_id":"open-c"`} {
+			if !strings.Contains(got, want) {
+				t.Errorf("%s does not have %s: %s", path, want, got)
+			}
+		}
+		for _, hidden := range []string{`secret`, `volume_number":321`, `chapter_number":654`} {
+			if strings.Contains(got, hidden) {
+				t.Errorf("%s shows %s of the hidden library: %s", path, hidden, got)
+			}
+		}
 	}
 }
 

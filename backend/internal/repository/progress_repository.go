@@ -177,11 +177,14 @@ func (r *ReadingProgressRepository) FindByUserAndSeries(db database.Queryer, use
 	// 1. 미완독(progress_percent < 100) 우선
 	// 2. 가장 최근 업데이트된 것 (updated_at DESC)
 	// 3. 챕터 번호가 높은 것 (c.chapter_number DESC) - 동점 시 tiebreaker
+	// 기록에 적힌 볼륨과 챕터는 다른 시리즈의 것일 수 있다. 이 시리즈의 챕터가 적힌 기록만 쓰고,
+	// 볼륨이 적혀 있으면 그 챕터가 속한 볼륨으로 돌려준다.
 	row := db.QueryRow(
-		`SELECT rp.id, rp.user_id, rp.series_id, rp.volume_id, rp.chapter_id, rp.current_page, rp.anchor_page, rp.offset_ratio, rp.total_pages,
+		`SELECT rp.id, rp.user_id, rp.series_id, CASE WHEN rp.volume_id IS NOT NULL THEN c.volume_id END, rp.chapter_id, rp.current_page, rp.anchor_page, rp.offset_ratio, rp.total_pages,
 		 rp.current_position, rp.total_positions, rp.current_time, rp.duration, rp.progress_percent, rp.device_id, rp.device_name, rp.current_cfi, rp.updated_at
 		 FROM reading_progress rp
-		 LEFT JOIN chapters c ON rp.chapter_id = c.id
+		 JOIN chapters c ON rp.chapter_id = c.id
+		 JOIN volumes v ON c.volume_id = v.id AND v.series_id = rp.series_id
 		 WHERE rp.user_id = ? AND rp.series_id = ?
 		 ORDER BY
 		   CASE WHEN rp.progress_percent < 100 THEN 0 ELSE 1 END ASC,
