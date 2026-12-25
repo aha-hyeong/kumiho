@@ -232,12 +232,17 @@ func (p *epubPackage) findCoverFile(href string) *zip.File {
 	}
 	for _, name := range zipPaths(p.opfDir, href) {
 		for _, f := range p.zip.File {
-			if strings.EqualFold(path.Clean(f.Name), name) {
+			if !isZipFolder(f) && strings.EqualFold(path.Clean(f.Name), name) {
 				return f
 			}
 		}
 	}
 	return nil
+}
+
+// isZipFolder ZIP에는 폴더도 이름이 "/"로 끝나는 항목으로 들어 있다. path.Clean하면 파일과 구분되지 않는다.
+func isZipFolder(f *zip.File) bool {
+	return strings.HasSuffix(f.Name, "/")
 }
 
 func readPackageInfo(r *zip.ReadCloser) (*epubPackage, error) {
@@ -274,6 +279,9 @@ func readPackageInfo(r *zip.ReadCloser) (*epubPackage, error) {
 
 	files := make(map[string]*zip.File, len(r.File))
 	for _, f := range r.File {
+		if isZipFolder(f) {
+			continue
+		}
 		name := path.Clean(f.Name)
 		// "ch1.xhtml"과 "./ch1.xhtml"이 함께 있으면 앞의 것을 쓴다
 		if files[name] == nil || f.Name == name {

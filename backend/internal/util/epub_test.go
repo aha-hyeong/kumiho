@@ -86,6 +86,8 @@ func TestEpubFindsFilesListedInOPF(t *testing.T) {
 			map[string]string{"My%20Book/ch1.xhtml": "chapter", "My%20Book/cover.jpg": "cover", "my book/content.opf": "wrong OPF"}}},
 		{"same name with and without ./", testEpub{"content.opf", "content.opf", "ch1.xhtml", "cover.jpg",
 			map[string]string{"ch1.xhtml": "chapter", "./ch1.xhtml": "wrong chapter", "cover.jpg": "cover", "./cover.jpg": "wrong cover"}}},
+		{"folder with the same name", testEpub{"content.opf", "content.opf", "ch%20one.xhtml", "Cover.jpg",
+			map[string]string{"ch%20one.xhtml": "chapter", "ch one.xhtml/": "", "cover.JPG": "cover", "cover.jpg/": ""}}},
 		{"parent folder", testEpub{"OEBPS/package/content.opf", "OEBPS/package/content.opf", "../Text/ch%20one.xhtml", "../Images/my%20cover.jpg",
 			map[string]string{"OEBPS/Text/ch one.xhtml": "chapter", "OEBPS/Images/my cover.jpg": "cover"}}},
 		{"encoded OPF folder", testEpub{"My%20Book/content.opf", "My Book/content.opf", "ch1.xhtml", "cover.jpg",
