@@ -110,6 +110,8 @@ export function AccountTab() {
       setOldPassword("");
       setNewPassword("");
       setConfirmPassword("");
+      // 다른 기기는 로그아웃되므로 세션 목록을 다시 읽는다
+      await loadSessions();
     } catch (error: unknown) {
       console.error("Failed to change password:", error);
       const err = error as { response?: { status?: number } };

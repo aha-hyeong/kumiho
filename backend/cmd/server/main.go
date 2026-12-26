@@ -150,7 +150,7 @@ func newApp(ctx context.Context, cfg *config.Config) (*fiber.App, *scanner.Scann
 
 	// 핸들러 초기화
 	authHandler := handler.NewAuthHandler(authService, cfg, hub)
-	userHandler := handler.NewUserHandler(authService)
+	userHandler := handler.NewUserHandler(authService, hub)
 	libraryHandler := handler.NewLibraryHandler(ctx, libraryRepo, authService, fileScanner)
 	imageHandler := handler.NewImageHandler(pageRepo, chapterRepo, volumeRepo, seriesRepo, authService, cfg)
 	progressHandler := handler.NewProgressHandler(progressRepo, viewerSessionRepo, seriesRepo, authService, volumeRepo, chapterRepo, completionRepo, chapterCompletionRepo, hub, seriesEnrichSvc, libraryRepo, settingRepo)

@@ -36,19 +36,58 @@ import type {
 // Docker 및 배포 환경에서 유연하게 대처하기 위해 기본값을 상대 경로로 설정합니다.
 const API_BASE_URL = import.meta.env.VITE_API_URL || "/api/v1";
 
-export async function refreshAccessTokenForNonAxiosFlow(): Promise<{ accessToken: string; refreshToken?: string }> {
+// 응답 없는 갱신 하나가 탭의 모든 요청을 붙잡지 않게 하는 한도.
+// 서버가 DB를 기다리는 시간(30초)보다 길고, 바뀐 토큰에 같은 답을 주는 시간(2분)보다 짧아야 한다.
+const REFRESH_TIMEOUT_MS = 40000;
+
+interface RefreshedTokens {
+  accessToken: string;
+  refreshToken?: string;
+}
+
+let refreshInFlight: Promise<RefreshedTokens> | null = null;
+
+/**
+ * 401을 받은 요청이 다시 쓸 토큰을 구한다. 갱신 요청은 탭마다 한 번에 하나만 보낸다.
+ * 여러 탭이 같은 refresh 토큰으로 갱신하면 서버가 모두에게 같은 새 토큰을 준다.
+ * @param failedToken 401을 받은 요청이 쓴 access 토큰. 그 뒤에 저장된 새 토큰이 있으면 갱신하지 않고 그것을 쓴다.
+ */
+export async function refreshAccessTokenForNonAxiosFlow(failedToken: string | null): Promise<RefreshedTokens> {
+  const newerToken = findNewerToken(failedToken);
+  if (newerToken) return { accessToken: newerToken };
+
+  refreshInFlight ??= requestNewTokens()
+    .catch((error) => {
+      // 갱신하지 못했어도 그사이 다른 탭이 갱신했거나 새로 로그인했으면 그 토큰을 쓴다.
+      const savedToken = findNewerToken(failedToken);
+      if (savedToken) return { accessToken: savedToken };
+      throw error;
+    })
+    .finally(() => {
+      refreshInFlight = null;
+    });
+  return refreshInFlight;
+}
+
+function findNewerToken(failedToken: string | null): string | null {
+  const storedToken = localStorage.getItem("access_token");
+  return storedToken === failedToken ? null : storedToken;
+}
+
+async function requestNewTokens(): Promise<RefreshedTokens> {
+  const requestConfig = { withCredentials: true, timeout: REFRESH_TIMEOUT_MS };
   let response;
   try {
     // 1차: 쿠키 기반 refresh 시도
-    response = await axios.post(`${API_BASE_URL}/auth/refresh`, {}, { withCredentials: true });
+    response = await axios.post(`${API_BASE_URL}/auth/refresh`, {}, requestConfig);
   } catch (cookieError) {
-    // 2차: 쿠키 실패 시 localStorage의 refresh_token 폴백
+    // 2차: 쿠키가 없거나 거부되면 localStorage의 refresh_token 폴백
     const storedRefreshToken = localStorage.getItem("refresh_token");
-    if (!storedRefreshToken) throw cookieError;
+    if (!isRefreshRefused(cookieError) || !storedRefreshToken) throw cookieError;
     response = await axios.post(
       `${API_BASE_URL}/auth/refresh`,
       { refresh_token: storedRefreshToken },
-      { withCredentials: true },
+      requestConfig,
     );
   }
 
@@ -63,6 +102,13 @@ export async function refreshAccessTokenForNonAxiosFlow(): Promise<{ accessToken
   }
 
   return { accessToken: access_token, refreshToken: refresh_token };
+}
+
+// 서버가 갱신을 거부했는지 확인한다(400: 보낸 토큰이 없음, 401: 쓸 수 없는 토큰).
+// 네트워크 오류와 5xx는 로그인이 끝났다는 뜻이 아니다.
+function isRefreshRefused(error: unknown) {
+  const status = axios.isAxiosError(error) ? error.response?.status : undefined;
+  return status === 400 || status === 401;
 }
 
 export const api = axios.create({
@@ -102,16 +148,22 @@ api.interceptors.response.use(
 
     // 401 에러이고 재시도하지 않은 요청인 경우
     if (error.response?.status === 401 && !originalRequest._retry) {
-      originalRequest._retry = true;
+      const failedToken = originalRequest.headers.Authorization?.replace("Bearer ", "") ?? null;
+      // 이미 저장된 새 토큰으로 다시 보내는 것이라면, 그 토큰도 만료됐을 때 한 번 더 시도할 수 있게 둔다.
+      originalRequest._retry = originalRequest._usedStoredToken || !findNewerToken(failedToken);
+      originalRequest._usedStoredToken = true;
 
       try {
-        const { accessToken } = await refreshAccessTokenForNonAxiosFlow();
+        const { accessToken } = await refreshAccessTokenForNonAxiosFlow(failedToken);
 
         // 원래 요청에 새 토큰 추가 후 재시도
         originalRequest.headers.Authorization = `Bearer ${accessToken}`;
         return api(originalRequest);
-      } catch {
-        // refresh 실패 시 로그아웃 처리
+      } catch (refreshError) {
+        // 네트워크 오류나 5xx로 갱신하지 못했으면 로그인 상태를 그대로 둔다.
+        if (!isRefreshRefused(refreshError)) return Promise.reject(refreshError);
+
+        // 서버가 갱신을 거부했을 때만 로그아웃 처리
         localStorage.removeItem("access_token");
         localStorage.removeItem("refresh_token");
 

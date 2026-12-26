@@ -463,6 +463,7 @@ export const PdfChapterViewer = forwardRef<ViewerAnimationHandles, PdfChapterVie
       const basePdfUrl = `${API_BASE_URL}/chapters/${chapterId}/pdf`;
       const requestedChapterId = chapterId;
       let hasRetriedAfterRefresh = false;
+      let lastUsedToken: string | null = null;
 
       const buildGetDocumentOptions = (disableWorker: boolean, preferQueryToken: boolean): PdfGetDocumentOptions => {
         // Pass Bearer token only when a valid-looking access token exists.
@@ -475,6 +476,7 @@ export const PdfChapterViewer = forwardRef<ViewerAnimationHandles, PdfChapterVie
         try {
           if (typeof window !== "undefined" && window.localStorage) {
             const token = window.localStorage.getItem("access_token");
+            lastUsedToken = token;
             const isLikelyJwt = typeof token === "string" && token.split(".").length === 3;
             if (isLikelyJwt) {
               const queryUrl = `${basePdfUrl}?token=${encodeURIComponent(token)}`;
@@ -529,11 +531,13 @@ export const PdfChapterViewer = forwardRef<ViewerAnimationHandles, PdfChapterVie
       const runLoadSequence = async (disableWorker: boolean): Promise<pdfjsLib.PDFDocumentProxy> => {
         try {
           return await loadWithPhase(disableWorker, false);
-        } catch {
-          if (!hasRetriedAfterRefresh) {
+        } catch (err) {
+          // 401이 아닐 때도 갱신하면, 읽는 중에 페이지를 떠나 끊긴 요청(Firefox)이 갱신을 시작하고
+          // 그 응답은 받지 못해 로그인이 풀릴 수 있다.
+          if ((err as { status?: number }).status === 401 && !hasRetriedAfterRefresh) {
             hasRetriedAfterRefresh = true;
             try {
-              await refreshAccessTokenForNonAxiosFlow();
+              await refreshAccessTokenForNonAxiosFlow(lastUsedToken);
               return await loadWithPhase(disableWorker, false);
             } catch (refreshOrRetryErr) {
               console.warn("PDF refresh/retry failed, trying query token fallback", refreshOrRetryErr);

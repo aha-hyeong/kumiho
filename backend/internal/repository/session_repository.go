@@ -32,9 +32,12 @@ func (r *SessionRepository) Create(q database.Queryer, session *model.Session) e
 		session.ID = uuid.New().String()
 	}
 
-	now := time.Now()
+	// 드라이버는 시간을 값의 시간대 그대로 문자열로 저장하고, 조회할 때는 UTC인
+	// datetime('now')와 문자열로 비교한다. 서버 시간대와 관계없이 맞도록 UTC로 저장한다.
+	now := time.Now().UTC()
 	session.CreatedAt = now
 	session.LastActiveAt = now
+	session.ExpiresAt = session.ExpiresAt.UTC()
 
 	_, err := db.Exec(`
 		INSERT INTO sessions (id, user_id, refresh_token_hash, device_name, device_type, browser, os, ip_address, last_active_at, created_at, expires_at)
@@ -171,11 +174,20 @@ func (r *SessionRepository) UpdateLastActive(q database.Queryer, id string) erro
 	return err
 }
 
-// UpdateTokenHash 세션의 토큰 해시 갱신 (토큰 리프레시 시)
-func (r *SessionRepository) UpdateTokenHash(q database.Queryer, id, newHash string) error {
+// UpdateTokenHash 세션의 토큰 해시를 바꾸고 만료를 늘린다 (토큰 발급 및 리프레시 시).
+// 만료되지 않은 세션에 저장된 해시가 oldHash일 때만 바꾼다. 같은 토큰으로 동시에 갱신하면 한 요청만 true를 받는다.
+func (r *SessionRepository) UpdateTokenHash(q database.Queryer, id, oldHash, newHash string, expiresAt time.Time) (bool, error) {
 	db := database.GetQueryer(q)
-	_, err := db.Exec(`UPDATE sessions SET refresh_token_hash = ?, last_active_at = datetime('now') WHERE id = ?`, newHash, id)
-	return err
+	result, err := db.Exec(
+		`UPDATE sessions SET refresh_token_hash = ?, last_active_at = datetime('now'), expires_at = ?
+		WHERE id = ? AND refresh_token_hash = ? AND expires_at > datetime('now')`,
+		newHash, expiresAt.UTC(), id, oldHash,
+	)
+	if err != nil {
+		return false, err
+	}
+	updated, err := result.RowsAffected()
+	return updated > 0, err
 }
 
 // Delete 특정 세션 삭제
