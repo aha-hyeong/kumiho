@@ -48,6 +48,7 @@ desktop.ini
 .env.*.local
 *.env
 !.env.example
+.jwt_secret
 
 # =============
 # 로그

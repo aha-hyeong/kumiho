@@ -5,6 +5,7 @@
 # Docker
 docker-data/
 data/
+**/.jwt_secret
 *.db
 *.sqlite
 *.sqlite3

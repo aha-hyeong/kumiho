@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -40,8 +41,8 @@ func assertStoredSecret(t *testing.T, dir, secret string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(data) != secret {
-		t.Error("the key in use is not the one in the file")
+	if !strings.HasSuffix(string(data), secret+"\n") {
+		t.Error("the key in use is not the one added to the file")
 	}
 	info, err := os.Stat(path)
 	if err != nil {
@@ -93,6 +94,7 @@ func TestLoadIgnoresPublishedJWTSecret(t *testing.T) {
 		"your_secret_key",
 		"change-this-to-a-long-random-secret",
 		`"your_secret_key"`,
+		"'your_secret_key'",
 		" your_secret_key\r",
 		"your_secret_key # Recommended for security",
 		"\"your_secret_key\" \t# Recommended for security",
@@ -131,6 +133,11 @@ func TestLoadKeepsOwnJWTSecret(t *testing.T) {
 		" #space and hash first",
 		"comment sign # inside",
 		`"# quoted"`,
+		`" # quoted"`,
+		`"your_secret_key # quoted"`,
+		"'your_secret_key # quoted'",
+		`"your_secret_key`,
+		"'",
 		"your_secret_key2",
 		"not_your_secret_key",
 	} {
@@ -150,7 +157,7 @@ func TestLoadKeepsOwnJWTSecret(t *testing.T) {
 	}
 }
 
-func TestLoadReplacesDamagedJWTSecret(t *testing.T) {
+func TestLoadRenewsDamagedJWTSecret(t *testing.T) {
 	for name, content := range map[string]string{
 		"empty":       "",
 		"zero bytes":  strings.Repeat("\x00", 44),
@@ -205,33 +212,54 @@ func TestLoadFailsWithoutUsableJWTSecret(t *testing.T) {
 }
 
 func TestStoredJWTSecretWithSimultaneousStarts(t *testing.T) {
-	for range 20 {
-		path := filepath.Join(t.TempDir(), jwtSecretFile)
-		secrets := make([]string, 16)
-		start := make(chan struct{})
-		var wg sync.WaitGroup
-		for i := range secrets {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				<-start
-				secret, _, err := storedJWTSecret(path)
-				if err != nil {
-					t.Error(err)
+	for name, content := range map[string][]byte{
+		"no file":      nil,
+		"empty file":   {},
+		"damaged file": []byte("damaged"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			for range 20 {
+				path := filepath.Join(t.TempDir(), jwtSecretFile)
+				if content != nil {
+					if err := os.WriteFile(path, content, 0600); err != nil {
+						t.Fatal(err)
+					}
 				}
-				secrets[i] = secret
-			}()
-		}
-		close(start)
-		wg.Wait()
-		stored, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, secret := range secrets {
-			if secret != string(stored) {
-				t.Fatal("a server uses a key that is not in the file")
+				secrets := make([]string, 16)
+				var createdCount atomic.Int32
+				start := make(chan struct{})
+				var wg sync.WaitGroup
+				for i := range secrets {
+					wg.Add(1)
+					go func() {
+						defer wg.Done()
+						<-start
+						secret, created, err := storedJWTSecret(path)
+						if err != nil {
+							t.Error(err)
+						}
+						if created {
+							createdCount.Add(1)
+						}
+						secrets[i] = secret
+					}()
+				}
+				close(start)
+				wg.Wait()
+
+				restarted, created, err := storedJWTSecret(path)
+				if err != nil || created {
+					t.Fatalf("restart: created = %t, error = %v", created, err)
+				}
+				for _, secret := range secrets {
+					if secret != restarted {
+						t.Fatal("servers started at the same time use different keys")
+					}
+				}
+				if n := createdCount.Load(); n != 1 {
+					t.Fatalf("%d servers say that they created the key, want 1", n)
+				}
 			}
-		}
+		})
 	}
 }
