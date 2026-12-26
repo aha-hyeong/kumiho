@@ -51,6 +51,38 @@ jobs:
           install-mode: "goinstall"
           args: --timeout=5m
 
+  # Backend Test
+  backend-test:
+    name: Backend Test
+    needs: frontend-build
+    runs-on: ubuntu-latest
+    env:
+      CGO_ENABLED: "1" # go-sqlite3
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download frontend build
+        uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: backend/internal/frontend/dist
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache: true
+          cache-dependency-path: backend/go.sum
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Run tests
+        run: go test ./...
+
   # Frontend Lint
   frontend-lint:
     name: Frontend Lint
