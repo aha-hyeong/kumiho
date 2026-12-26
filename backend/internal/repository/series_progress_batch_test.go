@@ -37,12 +37,15 @@ func TestReadProgressUnitsBatchMatchesSingle(t *testing.T) {
 		{id: "unread", pages: 100, noProgress: true},
 		{id: "wrong-series", pages: 100, currentPage: 75, totalPages: 100, wrongSeries: true},
 		{id: "wrong-series-complete", pages: 100, currentPage: 75, totalPages: 100, complete: true, wrongSeries: true},
+		// Read by both users but not requested.
+		{id: "unlisted", pages: 100, currentPage: 25, totalPages: 100},
+		{id: "unlisted-complete", pages: 100, complete: true, noProgress: true},
 		// Keep scalar conversion behavior rather than adopting Home's finite-value clamp.
 		{id: "nonfinite", duration: math.Inf(1), complete: true, noProgress: true},
 	}
 	ids := []string{"empty", "missing"}
 	for _, tc := range cases {
-		if tc.id != "wrong-series-complete" {
+		if tc.id != "wrong-series-complete" && !strings.HasPrefix(tc.id, "unlisted") {
 			ids = append(ids, tc.id)
 		}
 		homeExec(t, `INSERT INTO series(id,library_id,title,path) VALUES (?,'batch-lib',?,?)`, tc.id, tc.id, "/synthetic/"+tc.id)
@@ -64,7 +67,11 @@ func TestReadProgressUnitsBatchMatchesSingle(t *testing.T) {
 	// The completed and in-progress subtotals can be equal and must both be added.
 	homeExec(t, `INSERT INTO chapters(id,volume_id,title,chapter_number,path,page_count) VALUES ('c-partial','v-complete-only','C',2,'/synthetic/c-partial',200)`)
 	homeExec(t, `INSERT INTO reading_progress(id,user_id,series_id,volume_id,chapter_id,current_page,total_pages) VALUES ('p-partial','reader','complete-only','v-complete-only','c-partial',1,2)`)
-	// Put requested series with real records on both sides of the 400-ID boundary.
+	// Summing these page counts overflows, which must not fail a list without the series.
+	homeExec(t, `UPDATE chapters SET page_count = 1 << 62 WHERE id = 'c-unlisted-complete'`)
+	homeExec(t, `INSERT INTO chapters(id,volume_id,title,chapter_number,path,page_count) VALUES ('c-overflow','v-unlisted-complete','C',2,'/synthetic/c-overflow',1 << 62)`)
+	homeExec(t, `INSERT INTO chapter_completions(id,user_id,chapter_id) VALUES ('done-overflow','reader','c-overflow')`)
+	// Request more than 400 series, with real records at both ends of the list.
 	for len(ids) < 400 {
 		ids = append(ids, fmt.Sprintf("missing-%d", len(ids)))
 	}
@@ -130,8 +137,16 @@ func TestReadProgressBatchStartsFromUserRecords(t *testing.T) {
 			searches = append(searches, "progress by user")
 		case strings.HasPrefix(detail, "SEARCH c ") && strings.HasSuffix(detail, "(id=?)"):
 			searches = append(searches, "chapter by ID")
-		case strings.HasPrefix(detail, "SEARCH v ") && (strings.HasSuffix(detail, "(id=?)") || strings.HasSuffix(detail, "(series_id=? AND id=?)")):
+		case strings.HasPrefix(detail, "SEARCH v ") && strings.HasSuffix(detail, "(id=?)"):
 			searches = append(searches, "volume by ID")
+		case strings.HasPrefix(detail, "SEARCH v ") && strings.HasSuffix(detail, "(series_id=? AND id=?)"):
+			// A progress record names its series, so this is one search there. A completion
+			// does not, so it would take one search per listed series.
+			if slices.Contains(searches, "progress by user") {
+				searches = append(searches, "volume by ID")
+			} else {
+				searches = append(searches, "volume by listed series")
+			}
 		}
 	}
 	want := []string{"completions by user", "chapter by ID", "volume by ID", "progress by user", "chapter by ID", "volume by ID"}
