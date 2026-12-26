@@ -82,6 +82,7 @@ temp/
 # Docker (로컬 볼륨)
 # =============
 docker-data/
+/data/
 
 # =============
 # AI Agent (로컬 전용)

@@ -23,6 +23,8 @@
 
 > [!IMPORTANT]
 >
+> **v0.17.7 업데이트 후 다시 로그인 안내**: `JWT_SECRET`을 설정하지 않았거나 이전 README, `.env.example`의 예시값을 그대로 쓰던 서버는 이제 `data/.jwt_secret`에 저장한 무작위 키를 씁니다. 이런 서버에서는 업데이트 후 모든 사용자가 한 번 다시 로그인해야 합니다. `JWT_SECRET`을 직접 정해 쓰던 서버에는 영향이 없습니다.
+>
 > **v0.15.0 라이브러리 재스캔 안내**: 재귀 leaf-series 스캐너 도입으로 중첩 폴더 해석 방식이 변경됩니다. 업데이트 후 라이브러리 재스캔이 필요하며, 시리즈 구성이 다시 잡히는 라이브러리에서는 기존 읽기 진행 상황이나 메타데이터 연결 승계를 보장하지 않습니다.
 >
 > **v0.14.0 플러그인 시크릿 키 추가**
@@ -156,7 +158,6 @@ services:
       - PUID=1000 # 유저 ID (id 명령어로 확인 가능)
       - PGID=1000 # 그룹 ID
       - TZ=Asia/Seoul
-      - JWT_SECRET=your_secret_key # 보안을 위한 비밀키 설정
       - PLUGIN_SECRET_KEY=your_plugin_secret_key # 필수: 미설정 시 재설치 후 플러그인 자격증명 복호화 불가
 ```
 
@@ -172,11 +173,16 @@ docker run -d \
   -e PUID=1000 \
   -e PGID=1000 \
   -e TZ=Asia/Seoul \
-  -e JWT_SECRET=your_secret_key \
   -e PLUGIN_SECRET_KEY=your_plugin_secret_key \
   --restart unless-stopped \
   ahahyeong/kumiho:latest
 ```
+
+#### 로그인 서명 키 (`JWT_SECRET`)
+
+- 설정하지 않거나 비워 두면 서버가 처음 시작할 때 무작위 키를 만들어 `data/.jwt_secret`에 저장하고, 그 뒤로 계속 같은 키를 씁니다.
+- 직접 정하려면 `openssl rand -base64 32`로 만든 값을 `JWT_SECRET`에 넣으세요. 키가 바뀌면 모든 사용자가 다시 로그인해야 합니다.
+- 이전 README와 `.env.example`에 있던 예시값은 무시하고, 저장된 무작위 키를 대신 씁니다.
 
 ### 📂 라이브러리 경로 설정 가이드
 

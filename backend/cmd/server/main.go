@@ -32,7 +32,10 @@ import (
 
 func main() {
 	// 설정 로드
-	cfg := config.Load()
+	cfg, err := config.Load()
+	if err != nil {
+		log.Fatalf("Failed to load config: %v", err)
+	}
 
 	// 앱 컨텍스트 생성 (Graceful Shutdown 용)
 	ctx, cancel := context.WithCancel(context.Background())

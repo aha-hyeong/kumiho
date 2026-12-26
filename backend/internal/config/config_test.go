@@ -6,17 +6,21 @@ import (
 )
 
 func TestLoadUsesDataDirForDefaultPaths(t *testing.T) {
-	t.Setenv("DATA_DIR", "/tmp/kumiho-data")
+	dir := t.TempDir()
+	t.Setenv("DATA_DIR", dir)
 	t.Setenv("DATABASE_PATH", "")
 	t.Setenv("PLUGIN_DIR", "")
 	t.Setenv("PLUGIN_REGISTRY_URL", "")
 
-	cfg := Load()
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
 
-	if cfg.DatabasePath != filepath.Join("/tmp/kumiho-data", "kumiho.db") {
+	if cfg.DatabasePath != filepath.Join(dir, "kumiho.db") {
 		t.Fatalf("DatabasePath = %q", cfg.DatabasePath)
 	}
-	if cfg.PluginDir != filepath.Join("/tmp/kumiho-data", "plugins") {
+	if cfg.PluginDir != filepath.Join(dir, "plugins") {
 		t.Fatalf("PluginDir = %q", cfg.PluginDir)
 	}
 	if cfg.PluginRegistryURL != defaultPluginRegistryURL {

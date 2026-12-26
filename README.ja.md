@@ -23,6 +23,8 @@
 
 > [!IMPORTANT]
 >
+> **v0.17.7 アップデート後の再ログインのお知らせ**: `JWT_SECRET` を設定していないサーバーや、以前の README・`.env.example` のサンプル値をそのまま使っていたサーバーは、`data/.jwt_secret` に保存されるランダムなキーを使うようになりました。該当するサーバーでは、アップデート後にすべてのユーザーが一度ログインし直す必要があります。すでに独自の `JWT_SECRET` を使っていたサーバーには影響ありません。
+>
 > **v0.15.0 ライブラリ再スキャンのお知らせ**: 再帰 leaf-series スキャナーの導入により、ネストされたフォルダの解釈方法が変更されます。アップデート後はライブラリの再スキャンが必要であり、シリーズ構成が再構築されるライブラリでは、既存の読書進捗やメタデータの関連付けが引き継がれない可能性があります。
 >
 > **v0.14.0 プラグインシークレットキーの追加**
@@ -156,7 +158,6 @@ services:
       - PUID=1000 # ユーザー ID (idコマンドで確認可能)
       - PGID=1000 # グループ ID
       - TZ=Asia/Seoul
-      - JWT_SECRET=your_secret_key # セキュリティのための秘密鍵設定
       - PLUGIN_SECRET_KEY=your_plugin_secret_key # 必須: 未設定の場合、再インストール後にプラグイン認証情報が復号不可
 ```
 
@@ -172,11 +173,16 @@ docker run -d \
   -e PUID=1000 \
   -e PGID=1000 \
   -e TZ=Asia/Seoul \
-  -e JWT_SECRET=your_secret_key \
   -e PLUGIN_SECRET_KEY=your_plugin_secret_key \
   --restart unless-stopped \
   ahahyeong/kumiho:latest
 ```
+
+#### ログイン署名キー (`JWT_SECRET`)
+
+- 設定しない場合や空の場合は、サーバーが初回起動時にランダムなキーを生成して `data/.jwt_secret` に保存し、以降は同じキーを使い続けます。
+- 独自のキーを使う場合は、`openssl rand -base64 32` で生成した値を `JWT_SECRET` に設定してください。キーが変わると、すべてのユーザーがログインし直す必要があります。
+- 以前の README と `.env.example` に載っていたサンプル値は無視され、保存されたランダムなキーが代わりに使われます。
 
 ### 📂 ライブラリパス設定ガイド
 

@@ -23,6 +23,8 @@
 
 > [!IMPORTANT]
 >
+> **v0.17.7 Sign in again after updating**: Servers without a `JWT_SECRET`, or with an example value from an earlier README or `.env.example`, now use a random key saved to `data/.jwt_secret`. On those servers, everyone has to sign in once more after the update. Servers that already used their own `JWT_SECRET` are not affected.
+>
 > **v0.15.0 Library Rescan Notice**: The recursive leaf-series scanner changes how nested folders are interpreted. After updating, a library rescan is required, and existing reading progress or metadata links are not guaranteed to carry over for libraries whose series layout is rebuilt.
 >
 > **v0.14.0 Plugin Secret Key**
@@ -156,7 +158,6 @@ services:
       - PUID=1000 # User ID (Can be found via `id` command)
       - PGID=1000 # Group ID
       - TZ=Asia/Seoul
-      - JWT_SECRET=your_secret_key # Recommended for security
       - PLUGIN_SECRET_KEY=your_plugin_secret_key # Required: without this, plugin credentials cannot be decrypted after reinstall
 ```
 
@@ -172,11 +173,16 @@ docker run -d \
   -e PUID=1000 \
   -e PGID=1000 \
   -e TZ=Asia/Seoul \
-  -e JWT_SECRET=your_secret_key \
   -e PLUGIN_SECRET_KEY=your_plugin_secret_key \
   --restart unless-stopped \
   ahahyeong/kumiho:latest
 ```
+
+#### Login Signing Key (`JWT_SECRET`)
+
+- If it is not set or is empty, the server creates a random key on the first start, saves it to `data/.jwt_secret`, and reuses it from then on.
+- To use your own key, set `JWT_SECRET` to the output of `openssl rand -base64 32`. When the key changes, everyone has to sign in again.
+- Example values from earlier versions of this README and `.env.example` are ignored, and the saved random key is used instead.
 
 ### 📂 Library Path Setup Guide
 
