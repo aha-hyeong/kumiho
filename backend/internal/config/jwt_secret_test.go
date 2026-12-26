@@ -56,7 +56,14 @@ func assertStoredSecret(t *testing.T, dir, secret string) {
 }
 
 func TestLoadCreatesJWTSecretOnce(t *testing.T) {
-	for _, value := range []string{"", " ", `""`, " # a comment after an empty value", `"" # quotes and a comment`} {
+	for _, value := range []string{
+		"",
+		" ",
+		`""`,
+		"# only a comment",
+		" # only a comment",
+		`"" # quotes and a comment`,
+	} {
 		t.Run("JWT_SECRET="+value, func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "data") // 첫 시작이라 아직 없는 폴더
 			secret, logs := loadSecret(t, dir, value)
@@ -89,6 +96,7 @@ func TestLoadIgnoresPublishedJWTSecret(t *testing.T) {
 		" your_secret_key\r",
 		"your_secret_key # Recommended for security",
 		"\"your_secret_key\" \t# Recommended for security",
+		"your_secret_key #no space after the sign",
 	} {
 		t.Run(value, func(t *testing.T) {
 			dir := t.TempDir()
@@ -120,6 +128,7 @@ func TestLoadKeepsOwnJWTSecret(t *testing.T) {
 		"short",
 		` "spaces and quotes" `,
 		"#hash first",
+		" #space and hash first",
 		"comment sign # inside",
 		`"# quoted"`,
 		"your_secret_key2",

@@ -26,13 +26,15 @@ var publishedJWTSecrets = []string{
 	"change-this-to-a-long-random-secret", // 이전 .env.example
 }
 
-var trailingComment = regexp.MustCompile(`(^|\s)#\s.*$`)
+// 값 뒤에 적은 주석. 값이 비어 있으면 주석만 남는다.
+var trailingComment = regexp.MustCompile(`(^#\s|\s#).*$`)
 
 // loadJWTSecret은 로그인 토큰에 서명할 키를 정한다. 직접 정한 값은 그대로 쓰고,
 // 값이 없거나 공개된 예시값이면 데이터 폴더에 저장한 무작위 키를 쓴다.
 func loadJWTSecret(value, dataDir string) (string, error) {
 	// 설정 파일에 따라 뒤에 붙은 주석과 따옴표도 값에 들어온다.
-	plain := strings.Trim(strings.TrimSpace(trailingComment.ReplaceAllString(value, "")), `"'`)
+	plain := trailingComment.ReplaceAllString(strings.TrimSpace(value), "")
+	plain = strings.Trim(plain, "\"' \t")
 	published := slices.Contains(publishedJWTSecrets, plain)
 	if plain != "" && !published {
 		return value, nil
