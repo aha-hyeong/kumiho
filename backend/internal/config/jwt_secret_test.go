@@ -95,6 +95,7 @@ func TestLoadIgnoresPublishedJWTSecret(t *testing.T) {
 		"change-this-to-a-long-random-secret",
 		`"your_secret_key"`,
 		"'your_secret_key'",
+		`"your_secret_key`,
 		" your_secret_key\r",
 		"your_secret_key # Recommended for security",
 		"\"your_secret_key\" \t# Recommended for security",
@@ -136,7 +137,6 @@ func TestLoadKeepsOwnJWTSecret(t *testing.T) {
 		`" # quoted"`,
 		`"your_secret_key # quoted"`,
 		"'your_secret_key # quoted'",
-		`"your_secret_key`,
 		"'",
 		"your_secret_key2",
 		"not_your_secret_key",
@@ -208,6 +208,21 @@ func TestLoadFailsWithoutUsableJWTSecret(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// 키가 없는 것을 확인하고 새 키를 쓰는 사이에 다른 키가 저장돼도 먼저 저장된 키를 쓴다.
+func TestAppendJWTSecretKeepsEarlierKey(t *testing.T) {
+	path := filepath.Join(t.TempDir(), jwtSecretFile)
+	earlier := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte("a"), 32))
+	if err := os.WriteFile(path, []byte(earlier), 0600); err != nil { // 줄바꿈 없이 끝난다.
+		t.Fatal(err)
+	}
+	if err := appendJWTSecret(path, base64.StdEncoding.EncodeToString(bytes.Repeat([]byte("b"), 32))); err != nil {
+		t.Fatal(err)
+	}
+	if secret, err := readJWTSecret(path); err != nil || secret != earlier {
+		t.Errorf("key = %q (error %v), want the earlier one", secret, err)
 	}
 }
 

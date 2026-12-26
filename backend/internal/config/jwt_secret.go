@@ -36,7 +36,8 @@ var errNoJWTSecret = errors.New("no usable key")
 // 값이 없거나 공개된 예시값이면 데이터 폴더에 저장한 무작위 키를 쓴다.
 func loadJWTSecret(value, dataDir string) (string, error) {
 	plain := strings.Join(configValue.FindStringSubmatch(strings.TrimSpace(value))[1:], "")
-	published := slices.Contains(publishedJWTSecrets, plain)
+	// Compose 목록에 "예시값 # 주석"처럼 적으면 YAML이 주석부터 잘라 내 앞 따옴표만 남는다.
+	published := slices.Contains(publishedJWTSecrets, strings.Trim(plain, `"'`))
 	if plain != "" && !published {
 		return value, nil
 	}
@@ -73,7 +74,7 @@ func storedJWTSecret(path string) (secret string, created bool, err error) {
 		return "", false, fmt.Errorf("generate JWT secret: %w", err)
 	}
 	added := base64.StdEncoding.EncodeToString(key)
-	if err = appendJWTSecret(path, added, damaged); err != nil {
+	if err = appendJWTSecret(path, added); err != nil {
 		return "", false, fmt.Errorf("save JWT secret: %w", err)
 	}
 
@@ -85,22 +86,22 @@ func storedJWTSecret(path string) (secret string, created bool, err error) {
 	return secret, created, err
 }
 
-func appendJWTSecret(path, secret string, damaged bool) error {
-	line := secret + "\n"
-	if damaged {
-		line = "\n" + line // 앞에 있는 손상된 내용과 한 줄로 이어지지 않게 한다.
+func appendJWTSecret(path, secret string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		return err
+	}
+	// 전부터 있던 파일을 다른 사용자가 읽을 수 있으면 권한부터 좁힌다.
+	if info, err := os.Stat(path); err == nil && info.Mode().Perm()&0077 != 0 {
 		if err := os.Chmod(path, 0600); err != nil {
 			return err
 		}
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
-		return err
 	}
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
 	if err != nil {
 		return err
 	}
-	_, err = f.WriteString(line)
+	// 앞에 줄바꿈 없이 끝난 내용이 있어도 키가 한 줄을 온전히 차지하게 한다.
+	_, err = f.WriteString("\n" + secret + "\n")
 	return errors.Join(err, f.Sync(), f.Close())
 }
 
