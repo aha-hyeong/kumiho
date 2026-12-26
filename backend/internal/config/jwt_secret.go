@@ -93,12 +93,9 @@ func appendJWTSecret(path, secret string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return err
 	}
-	// 전부터 있던 파일을 다른 사용자가 읽을 수 있으면 권한부터 좁힌다.
-	if info, err := os.Stat(path); err == nil && info.Mode().Perm()&0077 != 0 {
-		if err := os.Chmod(path, 0600); err != nil {
-			return err
-		}
-	}
+	// 전부터 있던 파일이면 다른 사용자가 읽지 못하게 권한부터 좁힌다. SMB처럼 권한을 바꿀 수 없는 저장소에서는
+	// 새 파일도 권한이 똑같으므로, 실패해도 시작을 멈추지 않는다.
+	_ = os.Chmod(path, 0600)
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
 	if err != nil {
 		return err

@@ -98,6 +98,7 @@ func TestLoadIgnoresPublishedJWTSecret(t *testing.T) {
 		`"your_secret_key"`,
 		"'your_secret_key'",
 		`"your_secret_key`,
+		"'your_secret_key",
 		" your_secret_key\r",
 		"your_secret_key # Recommended for security",
 		"\"your_secret_key\" \t# Recommended for security",
@@ -144,6 +145,7 @@ func TestLoadKeepsOwnJWTSecret(t *testing.T) {
 		"your_secret_key'",
 		"'",
 		"your_secret_key2",
+		"your_secret_key#2",
 		"not_your_secret_key",
 	} {
 		t.Run(value, func(t *testing.T) {
@@ -157,6 +159,31 @@ func TestLoadKeepsOwnJWTSecret(t *testing.T) {
 			}
 			if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
 				t.Errorf("data folder = %v (error %v), want no files", entries, err)
+			}
+		})
+	}
+}
+
+func TestLoadReusesStoredJWTSecret(t *testing.T) {
+	key := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte("a"), 32))
+	other := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte("b"), 32))
+	for name, content := range map[string]string{
+		"no line break":      key,
+		"Windows line break": key + "\r\n",
+		"two keys":           key + "\r\n" + other + "\n",
+		"cut key in front":   other[:21] + "\n" + key + "\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, ".jwt_secret")
+			if err := os.WriteFile(path, []byte(content), 0400); err != nil {
+				t.Fatal(err)
+			}
+			if secret, logs := loadSecret(t, dir, ""); secret != key || logs != "" {
+				t.Errorf("stored key used = %t, log = %q", secret == key, logs)
+			}
+			if data, err := os.ReadFile(path); err != nil || string(data) != content {
+				t.Errorf("the key file has changed (error %v)", err)
 			}
 		})
 	}
