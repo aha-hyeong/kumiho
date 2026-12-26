@@ -102,7 +102,7 @@ func openCountedDB(t *testing.T, dbPath string) *homeQueryLog {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = database.Close(); database.DB = nil })
-	// Runs before the close. A write left running would make the next test's first one drop.
+	// Added last, so it runs before the close. A write left running would make the next test's first one drop.
 	t.Cleanup(func() { waitForCoverPageFills(t) })
 	return log
 }

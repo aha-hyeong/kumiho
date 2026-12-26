@@ -69,7 +69,8 @@ func execCoverSQL(t *testing.T, query string, args ...any) {
 func waitForCoverPageFills(t *testing.T) {
 	t.Helper()
 	stacks := make([]byte, 1<<20)
-	deadline := time.Now().Add(30 * time.Second)
+	// Longer than the 30 s a write waits for a database lock, so that its own error is shown.
+	deadline := time.Now().Add(40 * time.Second)
 	for {
 		n := runtime.Stack(stacks, true)
 		if n == len(stacks) { // cut short
