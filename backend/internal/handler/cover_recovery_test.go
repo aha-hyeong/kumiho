@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -56,6 +57,22 @@ func execCoverSQL(t *testing.T, query string, args ...any) {
 	t.Helper()
 	if _, err := database.DB.Exec(query, args...); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// waitForCoverPageFills returns once every background cover page write has ended.
+// The writer lock is process-wide, and a request that finds it taken drops its own
+// write. The query hook fires before the unlock, so a finished query does not mean
+// that the next write will run. Only the end of the goroutine does.
+func waitForCoverPageFills(t *testing.T) {
+	t.Helper()
+	stacks := make([]byte, 1<<20)
+	deadline := time.Now().Add(30 * time.Second)
+	for bytes.Contains(stacks[:runtime.Stack(stacks, true)], []byte("(*SeriesRepository).FindCoverPage")) {
+		if time.Now().After(deadline) {
+			t.Fatal("cover page cache write did not finish")
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
 
@@ -230,10 +247,11 @@ func TestCoverPageFillSkipsBusyWriter(t *testing.T) {
 	request("b")
 	release()
 	// A queued fill would run when the first writer is released, without another request.
+	waitForCoverPageFills(t)
 	select {
 	case err := <-fills:
 		t.Fatalf("second series scheduled a fill while the writer was busy: %v", err)
-	case <-time.After(100 * time.Millisecond):
+	default:
 	}
 	var page sql.NullString
 	if err := database.DB.QueryRow("SELECT cover_page_id FROM series WHERE id='b'").Scan(&page); err != nil || page.Valid {
