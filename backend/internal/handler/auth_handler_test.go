@@ -2,6 +2,7 @@ package handler
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -57,6 +58,7 @@ func newAuthTestServer(t *testing.T) *authTestServer {
 	protected := middleware.NewAuthMiddleware(auth).Protected()
 	server.app.Post("/auth/login", authHandler.Login)
 	server.app.Post("/auth/refresh", authHandler.Refresh)
+	server.app.Post("/auth/logout", authHandler.Logout)
 	server.app.Get("/auth/me", protected, authHandler.Me)
 	server.app.Put("/auth/me/password", protected, authHandler.ChangePassword)
 	server.app.Put("/users/:id", protected, userHandler.Update)
@@ -94,9 +96,31 @@ func (s *authTestServer) refresh(refreshToken string) *http.Response {
 	return s.send(http.MethodPost, "/auth/refresh", "", `{"refresh_token":"`+refreshToken+`"}`)
 }
 
+// letAnHourPass 마지막 갱신이 한 시간 전이었던 것처럼 만든다. 이때 갱신하면 refresh 토큰이 바뀐다.
+func (s *authTestServer) letAnHourPass() {
+	s.t.Helper()
+	if _, err := database.DB.Exec(`UPDATE sessions SET expires_at = datetime(expires_at, '-1 hour')`); err != nil {
+		s.t.Fatal(err)
+	}
+}
+
+// connect 로그인한 세션의 실시간 연결을 연다.
+func (s *authTestServer) connect(tokens *service.TokenResponse) *sse.Client {
+	s.t.Helper()
+	claims := jwt.MapClaims{}
+	if _, _, err := jwt.NewParser().ParseUnverified(tokens.AccessToken, claims); err != nil {
+		s.t.Fatal(err)
+	}
+	client := sse.NewClient(s.hub, claims["sub"].(string), claims["sid"].(string), "", "", "", "")
+	s.hub.Register(client)
+	<-client.Message // 접속자 수 알림이 오면 등록이 끝난 것이다
+	return client
+}
+
 func TestAuthCookiesExpireWithTheirTokens(t *testing.T) {
 	server := newAuthTestServer(t)
 	tokens, loginResponse := server.login("reader")
+	server.letAnHourPass()
 	refresh, sameRefresh := server.refresh(tokens.RefreshToken), server.refresh(tokens.RefreshToken)
 	for name, res := range map[string]*http.Response{"login": loginResponse, "refresh": refresh, "same refresh again": sameRefresh} {
 		lifetimes := map[string]time.Duration{}
@@ -140,6 +164,7 @@ func TestRefreshClearsCookiesOnlyWhenSignInEnded(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			server.letAnHourPass()
 			if _, err := database.DB.Exec(tt.prepare); err != nil {
 				t.Fatal(err)
 			}
@@ -154,6 +179,50 @@ func TestRefreshClearsCookiesOnlyWhenSignInEnded(t *testing.T) {
 			}
 			if cleared["access_token"] != tt.cleared || cleared["refresh_token"] != tt.cleared || (!tt.cleared && len(cleared) > 0) {
 				t.Errorf("cookies = %v, want cleared = %v", res.Cookies(), tt.cleared)
+			}
+		})
+	}
+}
+
+// 다른 탭이 갱신해 토큰이 바뀐 뒤 이전 토큰을 보내도, 로그아웃하면 그 세션이 끝나야 한다.
+func TestLogoutEndsSessionAfterRefreshes(t *testing.T) {
+	for refreshes := range 3 {
+		t.Run(fmt.Sprintf("%d refreshes", refreshes), func(t *testing.T) {
+			server := newAuthTestServer(t)
+			signedOut, _ := server.login("reader")
+			other, _ := server.login("reader")
+			stream, otherStream := server.connect(signedOut), server.connect(other)
+			latest := signedOut.RefreshToken
+			for range refreshes {
+				server.letAnHourPass()
+				var renewed service.TokenResponse
+				if err := json.NewDecoder(server.refresh(latest).Body).Decode(&renewed); err != nil || renewed.RefreshToken == latest {
+					t.Fatalf("token was not replaced, err = %v", err)
+				}
+				latest = renewed.RefreshToken
+			}
+
+			req := httptest.NewRequest(http.MethodPost, "/auth/logout", http.NoBody)
+			req.AddCookie(&http.Cookie{Name: "refresh_token", Value: signedOut.RefreshToken})
+			res, err := server.app.Test(req, -1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = res.Body.Close()
+
+			if !isClosedWithin(stream, 2*time.Second) {
+				t.Error("realtime connection stays open")
+			}
+			if res := server.send(http.MethodGet, "/auth/me", signedOut.AccessToken, ""); res.StatusCode != http.StatusUnauthorized {
+				t.Errorf("request status = %d, want %d", res.StatusCode, http.StatusUnauthorized)
+			}
+			for _, token := range []string{signedOut.RefreshToken, latest} {
+				if res := server.refresh(token); res.StatusCode != http.StatusUnauthorized {
+					t.Errorf("refresh status = %d, want %d", res.StatusCode, http.StatusUnauthorized)
+				}
+			}
+			if isClosedWithin(otherStream, 50*time.Millisecond) || server.refresh(other.RefreshToken).StatusCode != http.StatusOK {
+				t.Error("the sign-in on another device ended as well")
 			}
 		})
 	}
@@ -185,17 +254,8 @@ func TestPasswordChangeEndsOtherSessions(t *testing.T) {
 				username, _, _ := strings.Cut(session, " ")
 				tokens[session], _ = server.login(username)
 			}
-			sessionIDs := map[string]string{}
-			auth := service.NewAuthService(repository.NewUserRepository(), repository.NewSessionRepository(), &config.Config{JWTSecret: "test-secret"})
 			for _, session := range all {
-				claims, err := auth.ValidateToken(tokens[session].AccessToken)
-				if err != nil {
-					t.Fatal(err)
-				}
-				sessionIDs[session] = claims["sid"].(string)
-				streams[session] = sse.NewClient(server.hub, claims["sub"].(string), sessionIDs[session], "", "", "", "")
-				server.hub.Register(streams[session])
-				<-streams[session].Message // 접속자 수 알림이 오면 등록이 끝난 것이다
+				streams[session] = server.connect(tokens[session])
 			}
 
 			if _, err := database.DB.Exec(tt.prepare); err != nil {

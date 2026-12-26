@@ -124,40 +124,70 @@ func TestRefreshExtendsSessionStoredByOlderVersion(t *testing.T) {
 	}
 }
 
-// 여러 탭이 같은 토큰으로 갱신하면 모두 같은 새 토큰을 받고, 그 토큰은 다음 갱신에 쓸 수 있어야 한다.
-func TestConcurrentRefreshesOfOneTokenGetTheSameToken(t *testing.T) {
+// 여러 탭이 함께 갱신하면 어떤 탭은 다른 탭이 방금 받은 새 토큰으로, 어떤 탭은 아직 이전 토큰으로 갱신한다.
+// 응답이 어떤 순서로 도착해도 브라우저에 쓸 수 있는 토큰이 남으려면 모두 같은 토큰을 받아야 한다.
+func TestRefreshesCloseTogetherGetTheSameToken(t *testing.T) {
 	auth, tokens := newSignedInService(t)
+	letTimePass(t, time.Hour)
 
-	renewed := make([]string, 16)
+	received := make([]string, 32)
 	var wg sync.WaitGroup
-	for i := range renewed {
+	for i := range 16 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			answer, err := auth.RefreshToken(tokens.RefreshToken)
-			if err != nil {
-				t.Errorf("RefreshToken() error = %v", err)
-				return
+			token := tokens.RefreshToken
+			for j := range 2 {
+				answer, err := auth.RefreshToken(token)
+				if err != nil {
+					t.Errorf("refresh %d of tab %d: %v", j+1, i+1, err)
+					return
+				}
+				token = answer.RefreshToken
+				received[2*i+j] = token
 			}
-			renewed[i] = answer.RefreshToken
 		}()
 	}
 	wg.Wait()
 
-	if different := slices.Compact(slices.Sorted(slices.Values(renewed))); len(different) != 1 {
-		t.Fatalf("refreshes of one token got %d different tokens, want 1", len(different))
-	}
-	if _, err := auth.RefreshToken(renewed[0]); err != nil {
-		t.Fatalf("refresh with the new token: %v", err)
+	if different := slices.Compact(slices.Sorted(slices.Values(received))); len(different) != 1 || different[0] == tokens.RefreshToken {
+		t.Errorf("got %d different tokens, want one new token", len(different))
 	}
 }
 
-func TestOnlyTheLastReplacedTokenIsAnsweredAgain(t *testing.T) {
+// 같은 토큰을 받은 두 요청 중 하나가 먼저 저장하면, 다른 하나도 먼저 저장된 토큰을 받아야 한다.
+func TestRefreshOvertakenByAnotherGetsItsToken(t *testing.T) {
 	auth, tokens := newSignedInService(t)
+	letTimePass(t, time.Hour)
+	claims, err := auth.ValidateToken(tokens.RefreshToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	renewedAt := time.Now().Add(-10 * time.Second).UTC()
+	faster, err := auth.generateTokens(tokens.User, claims["sid"].(string), repository.HashToken(tokens.RefreshToken), renewedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
 
-	// 1초 안에 여러 번 갱신해도 토큰은 매번 바뀐다.
+	// 이 요청이 저장하려는 순간 먼저 온 요청의 저장이 끝난다.
+	if _, err := database.DB.Exec(fmt.Sprintf(`
+		CREATE TRIGGER overtake BEFORE UPDATE ON sessions BEGIN
+			UPDATE sessions SET refresh_token_hash = '%s', expires_at = '%s';
+			SELECT RAISE(IGNORE);
+		END
+	`, repository.HashToken(faster.RefreshToken), renewedAt.Add(SessionLifetime).Format(time.DateTime))); err != nil {
+		t.Fatal(err)
+	}
+	if answer, err := auth.RefreshToken(tokens.RefreshToken); err != nil || answer.RefreshToken != faster.RefreshToken {
+		t.Errorf("err = %v, want the token of the faster request", err)
+	}
+}
+
+func TestOnlyTheLastReplacedTokenIsAccepted(t *testing.T) {
+	auth, tokens := newSignedInService(t)
 	issued := []string{tokens.RefreshToken}
-	for range 5 {
+	for range 4 {
+		letTimePass(t, time.Hour)
 		renewed, err := auth.RefreshToken(issued[len(issued)-1])
 		if err != nil {
 			t.Fatal(err)
@@ -168,57 +198,62 @@ func TestOnlyTheLastReplacedTokenIsAnsweredAgain(t *testing.T) {
 		issued = append(issued, renewed.RefreshToken)
 	}
 
-	current, replaced, older := issued[5], issued[4], issued[:4]
-	for _, token := range older {
-		if _, err := auth.RefreshToken(token); err != ErrRefreshTokenReplaced {
+	for _, older := range issued[:3] {
+		if _, err := auth.RefreshToken(older); err != ErrRefreshTokenReplaced {
 			t.Errorf("older token: err = %v, want %v", err, ErrRefreshTokenReplaced)
 		}
 	}
-	if again, err := auth.RefreshToken(replaced); err != nil || again.RefreshToken != current {
-		t.Errorf("last replaced token: err = %v, want the current token again", err)
+	if again, err := auth.RefreshToken(issued[3]); err != nil || again.RefreshToken != issued[4] {
+		t.Errorf("last replaced token: err = %v, want the current token", err)
 	}
 }
 
-func TestReplacedTokenIsAnsweredAgainForTwoMinutes(t *testing.T) {
-	for age, want := range map[time.Duration]error{
-		2*time.Minute - 10*time.Second: nil,
-		2*time.Minute + 10*time.Second: ErrRefreshTokenReplaced,
+func TestRefreshTokenStaysTheSameForTwoMinutes(t *testing.T) {
+	for _, tt := range []struct {
+		renewed time.Duration // 마지막으로 갱신한 뒤 지난 시간
+		same    bool
+	}{
+		{2*time.Minute - 10*time.Second, true},
+		{2*time.Minute + 10*time.Second, false},
 	} {
-		t.Run(age.String(), func(t *testing.T) {
+		t.Run(tt.renewed.String(), func(t *testing.T) {
 			auth, tokens := newSignedInService(t)
-			claims, err := auth.ValidateToken(tokens.RefreshToken)
+			replaced := tokens.RefreshToken
+			claims, err := auth.ValidateToken(replaced)
 			if err != nil {
 				t.Fatal(err)
 			}
-			// age 전에 갱신한 상태로 만든다.
-			sessionID, oldHash, renewedAt := claims["sid"].(string), repository.HashToken(tokens.RefreshToken), time.Now().Add(-age)
-			renewed, err := auth.generateTokens(tokens.User, sessionID, oldHash, renewedAt)
+			sessionID, hash, renewedAt := claims["sid"].(string), repository.HashToken(replaced), time.Now().Add(-tt.renewed)
+			current, err := auth.generateTokens(tokens.User, sessionID, hash, renewedAt)
 			if err != nil {
 				t.Fatal(err)
 			}
-			updated, err := auth.sessionRepo.UpdateTokenHash(nil, sessionID, oldHash, repository.HashToken(renewed.RefreshToken), renewedAt.Add(SessionLifetime))
+			updated, err := auth.sessionRepo.UpdateTokenHash(nil, sessionID, hash, repository.HashToken(current.RefreshToken), renewedAt.Add(SessionLifetime))
 			if err != nil || !updated {
 				t.Fatalf("updated = %v, err = %v", updated, err)
 			}
 
-			again, err := auth.RefreshToken(tokens.RefreshToken)
-			if err != want {
-				t.Errorf("refresh with the replaced token: err = %v, want %v", err, want)
-			}
-			if err == nil {
-				if again.RefreshToken != renewed.RefreshToken {
-					t.Error("refresh with the replaced token returned another refresh token")
+			if !tt.same {
+				if _, err := auth.RefreshToken(replaced); err != ErrRefreshTokenReplaced {
+					t.Errorf("replaced token: err = %v, want %v", err, ErrRefreshTokenReplaced)
 				}
-				access, err := auth.ValidateToken(again.AccessToken)
+				if answer, err := auth.RefreshToken(current.RefreshToken); err != nil || answer.RefreshToken == current.RefreshToken {
+					t.Errorf("current token: err = %v, want a new token", err)
+				}
+				return
+			}
+			for _, token := range []string{replaced, current.RefreshToken, replaced} {
+				answer, err := auth.RefreshToken(token)
+				if err != nil || answer.RefreshToken != current.RefreshToken {
+					t.Fatalf("err = %v, want the current token", err)
+				}
+				access, err := auth.ValidateToken(answer.AccessToken)
 				if err != nil {
 					t.Fatal(err)
 				}
 				if expiresAt, err := access.GetExpirationTime(); err != nil || (time.Until(expiresAt.Time)-time.Hour).Abs() > time.Minute {
 					t.Errorf("access token expires at %v, err = %v, want an hour from now", expiresAt, err)
 				}
-			}
-			if _, err := auth.RefreshToken(renewed.RefreshToken); err != nil {
-				t.Errorf("refresh with the new token: %v", err)
 			}
 		})
 	}

@@ -31,8 +31,8 @@ var (
 // 세션 만료, refresh 토큰, refresh 쿠키가 함께 쓴다.
 const SessionLifetime = 14 * 24 * time.Hour
 
-// refreshRepeatWindow 새 토큰으로 바뀐 refresh 토큰이 다시 와도 그 새 토큰으로 답하는 시간.
-// 여러 탭이 같은 토큰으로 갱신하거나, 응답을 받지 못한 브라우저가 다시 보내도 로그인이 풀리지 않게 한다.
+// refreshRepeatWindow refresh 토큰을 새로 준 뒤 또 바꾸지 않고, 바로 이전 토큰으로 갱신해도 같은 토큰으로 답하는 시간.
+// 여러 탭이 함께 갱신해 응답이 뒤바뀌거나 사라져도 브라우저에 쓸 수 있는 토큰이 남게 한다.
 // 웹은 응답 없는 갱신을 40초 뒤에 끊고 다음 요청 때 다시 보내므로 그보다 길게 둔다.
 const refreshRepeatWindow = 2 * time.Minute
 
@@ -195,7 +195,7 @@ func (s *AuthService) Login(req *LoginRequest, ctx *LoginContext) (*TokenRespons
 	return tokens, nil
 }
 
-// RefreshToken 토큰 갱신. 같은 토큰으로 다시 갱신해도 잠시 동안은 처음과 같은 새 refresh 토큰을 돌려준다.
+// RefreshToken 토큰 갱신. refresh 토큰을 준 지 얼마 되지 않았으면 바꾸지 않고 같은 토큰을 다시 준다.
 func (s *AuthService) RefreshToken(refreshToken string) (*TokenResponse, error) {
 	claims, err := s.ValidateToken(refreshToken)
 	if err != nil {
@@ -221,25 +221,7 @@ func (s *AuthService) RefreshToken(refreshToken string) (*TokenResponse, error) 
 		return nil, ErrInvalidRefreshToken
 	}
 
-	// 새 토큰 생성 (기존 세션 ID 유지). 이전 토큰의 해시를 ID로 써서, 어느 토큰을 바꾼 것인지 나중에 확인할 수 있게 한다.
 	sessionID, _ := claims["sid"].(string)
-	oldHash := repository.HashToken(refreshToken)
-	now := time.Now()
-	tokens, err := s.generateTokens(user, sessionID, oldHash, now)
-	if err != nil {
-		return nil, err
-	}
-
-	// 세션이 지금 쓰는 토큰이면 새 토큰 해시로 바꾸고 만료를 지금부터 다시 센다.
-	newHash := repository.HashToken(tokens.RefreshToken)
-	updated, err := s.sessionRepo.UpdateTokenHash(nil, sessionID, oldHash, newHash, now.Add(SessionLifetime))
-	if err != nil {
-		return nil, err
-	}
-	if updated {
-		return tokens, nil
-	}
-
 	session, err := s.sessionRepo.FindByID(nil, sessionID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrInvalidRefreshToken
@@ -248,27 +230,52 @@ func (s *AuthService) RefreshToken(refreshToken string) (*TokenResponse, error) 
 		return nil, err
 	}
 
-	// 방금 이 토큰을 바꾼 것이면, 그때 준 refresh 토큰을 다시 만들어 돌려준다.
-	renewedAt := session.ExpiresAt.Add(-SessionLifetime)
-	first, err := s.generateTokens(user, sessionID, oldHash, renewedAt)
+	// 새 토큰 생성 (기존 세션 ID 유지). 보낸 토큰의 해시를 새 refresh 토큰의 ID로 써서, 어느 토큰을 바꾼 것인지 나중에 확인할 수 있게 한다.
+	hash := repository.HashToken(refreshToken)
+	isCurrent := hash == session.RefreshTokenHash
+	now := time.Now()
+	tokens, err := s.generateTokens(user, sessionID, hash, now)
 	if err != nil {
 		return nil, err
 	}
-	if time.Since(renewedAt) > refreshRepeatWindow || repository.HashToken(first.RefreshToken) != session.RefreshTokenHash {
+
+	renewedAt := session.ExpiresAt.Add(-SessionLifetime)
+	if now.Sub(renewedAt) <= refreshRepeatWindow {
+		if isCurrent {
+			tokens.RefreshToken = refreshToken
+			return tokens, nil
+		}
+		// 바로 이전 토큰이면, 그것을 바꿀 때 준 토큰을 다시 만들어 돌려준다.
+		var last *TokenResponse
+		if last, err = s.generateTokens(user, sessionID, hash, renewedAt); err != nil {
+			return nil, err
+		}
+		if repository.HashToken(last.RefreshToken) == session.RefreshTokenHash {
+			tokens.RefreshToken = last.RefreshToken
+			return tokens, nil
+		}
+	}
+	if !isCurrent {
 		return nil, ErrRefreshTokenReplaced
 	}
-	tokens.RefreshToken = first.RefreshToken
+
+	// 세션 업데이트 (새 토큰 해시로 바꾸고 만료를 지금부터 다시 센다)
+	updated, err := s.sessionRepo.UpdateTokenHash(nil, sessionID, hash, repository.HashToken(tokens.RefreshToken), now.Add(SessionLifetime))
+	if err != nil {
+		return nil, err
+	}
+	if !updated {
+		// 그사이 다른 요청이 먼저 갱신했다. 다시 확인하면 그때 준 토큰을 받는다.
+		return s.RefreshToken(refreshToken)
+	}
+
 	return tokens, nil
 }
 
 // LogoutByToken 토큰 기반 로그아웃 (해당 세션만 삭제)
 func (s *AuthService) LogoutByToken(refreshToken string) {
-	if refreshToken == "" {
-		return
-	}
-	hash := repository.HashToken(refreshToken)
-	session, err := s.sessionRepo.FindByTokenHash(nil, hash)
-	if err != nil || session == nil {
+	session, err := s.GetSessionByRefreshToken(refreshToken)
+	if err != nil {
 		return
 	}
 	_ = s.sessionRepo.Delete(nil, session.ID)
@@ -674,11 +681,13 @@ func (s *AuthService) GetCurrentSessionID(refreshToken string) string {
 	return session.ID
 }
 
-// GetSessionByRefreshToken refresh 토큰으로 세션 조회 (로그아웃 시 SSE 끊기용)
+// GetSessionByRefreshToken refresh 토큰으로 세션 조회 (로그아웃용)
+// 다른 탭이 갱신해 이미 바뀐 토큰이어도 찾을 수 있게, 해시가 아니라 토큰에 든 세션 ID로 찾는다.
 func (s *AuthService) GetSessionByRefreshToken(refreshToken string) (*model.Session, error) {
-	if refreshToken == "" {
+	claims, err := s.ValidateToken(refreshToken)
+	if err != nil || claims["type"] != "refresh" {
 		return nil, ErrSessionNotFound
 	}
-	hash := repository.HashToken(refreshToken)
-	return s.sessionRepo.FindByTokenHash(nil, hash)
+	sessionID, _ := claims["sid"].(string)
+	return s.sessionRepo.FindByID(nil, sessionID)
 }

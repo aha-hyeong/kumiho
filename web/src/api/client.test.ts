@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 const originalAdapter = axios.defaults.adapter;
 const redirect = { pathname: "/", href: "" };
 
-// 갱신할 때마다 refresh 토큰을 바꾸고, 바꾼 토큰에는 2분 동안 같은 답을 주는 서버. 쿠키와 localStorage는 모든 탭이 함께 쓴다.
+// refresh 토큰을 바꾼 뒤 2분 동안은 또 바꾸지 않고, 바로 이전 토큰에도 같은 답을 주는 서버. 쿠키와 localStorage는 모든 탭이 함께 쓴다.
 let server: {
   accessToken: string;
   refreshToken: string;
@@ -36,12 +36,12 @@ const respond: AxiosAdapter = async (config) => {
   server.refreshRequests += 1;
   const token = JSON.parse(config.data).refresh_token ?? server.cookie;
   if (!token) return answer(config, 400);
-  const replaced = token === server.replacedToken && Date.now() - server.replacedAt <= 120_000;
-  if (token !== server.refreshToken && !replaced) return answer(config, 401);
+  const justReplaced = Date.now() - server.replacedAt <= 120_000;
+  if (token !== server.refreshToken && !(justReplaced && token === server.replacedToken)) return answer(config, 401);
   if (server.failure === "network") throw new AxiosError("Network Error", AxiosError.ERR_NETWORK, config);
   if (server.failure === "unanswered") return new Promise(() => {});
   if (typeof server.failure === "number") return answer(config, server.failure);
-  if (!replaced) {
+  if (!justReplaced) {
     server.replacedToken = token;
     server.replacedAt = Date.now();
     server.accessToken = `access-${server.refreshRequests}`;
