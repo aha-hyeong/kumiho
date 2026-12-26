@@ -34,6 +34,8 @@ describe("getAuthenticatedImageUrl", () => {
     "/\n/images.example.com/character.png",
     // 앱 주소로 시작하지만 images.example.com으로 가는 주소
     `${origin}@images.example.com/character.png`,
+    // 끝의 공백은 버려지지만, 뒤에 토큰을 붙이면 호스트에 남는다.
+    `${origin} `,
     // 호스트가 같아도 포트나 프로토콜이 다르면 다른 출처다.
     `http://${window.location.hostname}:${Number(port) + 1}/character.png`,
     `https://${host}/character.png`,

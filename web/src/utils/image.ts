@@ -19,7 +19,9 @@ const isOwnUrl = (url: string): boolean => {
  */
 export const getAuthenticatedImageUrl = (url: string) => {
   const token = localStorage.getItem("access_token");
-  if (!token || !isOwnUrl(url)) return url;
+  if (!token) return url;
   const separator = url.includes("?") ? "&" : "?";
-  return `${url}${separator}token=${token}`;
+  // 주소 끝에 공백이 있으면 토큰을 붙인 뒤 호스트가 달라질 수 있어, 붙인 주소로 확인합니다.
+  const authenticatedUrl = `${url}${separator}token=${token}`;
+  return isOwnUrl(authenticatedUrl) ? authenticatedUrl : url;
 };
