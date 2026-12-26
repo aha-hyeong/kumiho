@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"time"
 
@@ -20,7 +21,14 @@ var (
 	ErrInvalidCredentials = errors.New("invalid credentials")
 	ErrUserNotFound       = errors.New("user not found")
 	ErrSessionNotFound    = errors.New("session not found")
+	// 갱신을 거부하는 오류는 아래 둘뿐이다. 갱신 중의 다른 오류는 서버 쪽 실패다.
+	ErrInvalidRefreshToken  = errors.New("invalid or expired refresh token")
+	ErrRefreshTokenReplaced = errors.New("refresh token already replaced") // 세션은 살아 있고 다른 요청이 먼저 갱신했다
 )
+
+// SessionLifetime 마지막으로 로그인하거나 토큰을 갱신한 뒤 로그인이 유지되는 기간.
+// 세션 만료, refresh 토큰, refresh 쿠키가 함께 쓴다.
+const SessionLifetime = 14 * 24 * time.Hour
 
 type AuthService struct {
 	userRepo        *repository.UserRepository
@@ -175,18 +183,18 @@ func (s *AuthService) Login(req *LoginRequest, ctx *LoginContext) (*TokenRespons
 func (s *AuthService) RefreshToken(refreshToken string) (*TokenResponse, error) {
 	claims, err := s.ValidateToken(refreshToken)
 	if err != nil {
-		return nil, err
+		return nil, ErrInvalidRefreshToken
 	}
 
 	// refresh 토큰인지 확인
 	tokenType, ok := claims["type"].(string)
 	if !ok || tokenType != "refresh" {
-		return nil, errors.New("invalid refresh token")
+		return nil, ErrInvalidRefreshToken
 	}
 
 	userID, ok := claims["sub"].(string)
 	if !ok {
-		return nil, errors.New("invalid token claims")
+		return nil, ErrInvalidRefreshToken
 	}
 
 	user, err := s.userRepo.FindByID(nil, userID)
@@ -194,16 +202,18 @@ func (s *AuthService) RefreshToken(refreshToken string) (*TokenResponse, error) 
 		return nil, err
 	}
 	if user == nil {
-		return nil, ErrUserNotFound
+		return nil, ErrInvalidRefreshToken
 	}
 
 	// 기존 세션 찾기 (토큰 해시로)
 	oldHash := repository.HashToken(refreshToken)
-	existingSession, _ := s.sessionRepo.FindByTokenHash(nil, oldHash)
-
-	// 세션이 삭제되었으면 갱신 거부
-	if existingSession == nil {
-		return nil, errors.New("session revoked")
+	existingSession, err := s.sessionRepo.FindByTokenHash(nil, oldHash)
+	if errors.Is(err, sql.ErrNoRows) {
+		sessionID, _ := claims["sid"].(string)
+		return nil, s.refreshRefusal(sessionID)
+	}
+	if err != nil {
+		return nil, err
 	}
 
 	// 새 토큰 생성 (기존 세션 ID 유지)
@@ -212,11 +222,29 @@ func (s *AuthService) RefreshToken(refreshToken string) (*TokenResponse, error) 
 		return nil, err
 	}
 
-	// 기존 세션 업데이트 (새 토큰 해시로)
+	// 기존 세션 업데이트 (새 토큰 해시로 바꾸고 만료를 지금부터 다시 센다)
 	newHash := repository.HashToken(tokens.RefreshToken)
-	_ = s.sessionRepo.UpdateTokenHash(nil, existingSession.ID, newHash)
+	updated, err := s.sessionRepo.UpdateTokenHash(nil, existingSession.ID, oldHash, newHash, time.Now().Add(SessionLifetime))
+	if err != nil {
+		return nil, err
+	}
+	if !updated {
+		return nil, s.refreshRefusal(existingSession.ID)
+	}
 
 	return tokens, nil
+}
+
+// refreshRefusal 세션이 지금 쓰는 refresh 토큰이 아닐 때, 세션이 끝난 것인지 토큰만 바뀐 것인지 구분한다.
+func (s *AuthService) refreshRefusal(sessionID string) error {
+	_, err := s.sessionRepo.FindByID(nil, sessionID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrInvalidRefreshToken
+	}
+	if err != nil {
+		return err
+	}
+	return ErrRefreshTokenReplaced
 }
 
 // LogoutByToken 토큰 기반 로그아웃 (해당 세션만 삭제)
@@ -263,6 +291,7 @@ func (s *AuthService) GetSessionByID(sessionID string) (*model.Session, error) {
 // generateTokensWithSession 토큰 생성 + 세션 기록
 func (s *AuthService) generateTokensWithSession(q database.Queryer, user *model.User, ctx *LoginContext) (*TokenResponse, error) {
 	var sessionID string
+	expiresAt := time.Now().Add(SessionLifetime)
 
 	// 세션 생성
 	// 로그인마다 고유 세션을 발급해 브라우저/클라이언트 단위 제어를 명확히 한다.
@@ -277,7 +306,7 @@ func (s *AuthService) generateTokensWithSession(q database.Queryer, user *model.
 			Browser:    deviceInfo.Browser,
 			OS:         deviceInfo.OS,
 			IPAddress:  ctx.IPAddress,
-			ExpiresAt:  time.Now().Add(7 * 24 * time.Hour),
+			ExpiresAt:  expiresAt,
 		}
 		if err := s.sessionRepo.Create(q, session); err != nil {
 			return nil, err
@@ -294,7 +323,7 @@ func (s *AuthService) generateTokensWithSession(q database.Queryer, user *model.
 	// 세션에 refresh token 해시 업데이트
 	if sessionID != "" {
 		hash := repository.HashToken(tokens.RefreshToken)
-		if err := s.sessionRepo.UpdateTokenHash(q, sessionID, hash); err != nil {
+		if _, err := s.sessionRepo.UpdateTokenHash(q, sessionID, "", hash, expiresAt); err != nil {
 			return nil, err
 		}
 	}
@@ -325,8 +354,8 @@ func (s *AuthService) generateTokens(user *model.User, sessionID string) (*Token
 		return nil, err
 	}
 
-	// Refresh Token (7일)
-	refreshExp := now.Add(7 * 24 * time.Hour)
+	// Refresh Token
+	refreshExp := now.Add(SessionLifetime)
 	refreshClaims := jwt.MapClaims{
 		"sub":  user.ID,
 		"type": "refresh",
@@ -415,7 +444,8 @@ func (s *AuthService) DeleteUser(id string) error {
 }
 
 // UpdateUser 사용자 정보 수정 (관리자용)
-func (s *AuthService) UpdateUser(id, nickname, password string, role model.Role, canDownload bool) (*model.User, error) {
+// 비밀번호를 바꾸면 keepSessionID를 뺀 그 사용자의 세션을 모두 삭제한다.
+func (s *AuthService) UpdateUser(id, keepSessionID, nickname, password string, role model.Role, canDownload bool) (*model.User, error) {
 	user, err := s.GetUserByID(id)
 	if err != nil {
 		return nil, err
@@ -429,18 +459,39 @@ func (s *AuthService) UpdateUser(id, nickname, password string, role model.Role,
 	user.CanDownload = canDownload
 
 	if password != "" {
-		hashedPassword, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
-		if err != nil {
-			return nil, err
-		}
-		user.PasswordHash = string(hashedPassword)
+		err = s.updateWithNewPassword(user, password, keepSessionID)
+	} else {
+		err = s.userRepo.Update(nil, user)
 	}
-
-	if err := s.userRepo.Update(nil, user); err != nil {
+	if err != nil {
 		return nil, err
 	}
 
 	return user, nil
+}
+
+// updateWithNewPassword 사용자를 새 비밀번호로 저장하고 keepSessionID를 뺀 세션을 함께 삭제한다.
+func (s *AuthService) updateWithNewPassword(user *model.User, password, keepSessionID string) error {
+	hashedPassword, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	if err != nil {
+		return err
+	}
+	user.PasswordHash = string(hashedPassword)
+
+	tx, err := database.DB.BeginTx(context.Background(), nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if err := s.userRepo.Update(tx, user); err != nil {
+		return err
+	}
+	if err := s.sessionRepo.DeleteByUserIDExcept(tx, user.ID, keepSessionID); err != nil {
+		return err
+	}
+
+	return tx.Commit()
 }
 
 // UpdateProfile 프로필(닉네임) 수정
@@ -461,8 +512,8 @@ func (s *AuthService) UpdateProfile(userID, nickname string) (*model.User, error
 	return user, nil
 }
 
-// ChangePassword 비밀번호 변경
-func (s *AuthService) ChangePassword(userID, oldPassword, newPassword string) error {
+// ChangePassword 비밀번호 변경. 지금 쓰는 세션(currentSessionID)을 뺀 나머지 세션은 삭제한다.
+func (s *AuthService) ChangePassword(userID, currentSessionID, oldPassword, newPassword string) error {
 	user, err := s.GetUserByID(userID)
 	if err != nil {
 		return err
@@ -476,14 +527,7 @@ func (s *AuthService) ChangePassword(userID, oldPassword, newPassword string) er
 		return ErrInvalidCredentials
 	}
 
-	// 새 비밀번호 해시
-	hashedPassword, err := bcrypt.GenerateFromPassword([]byte(newPassword), bcrypt.DefaultCost)
-	if err != nil {
-		return err
-	}
-
-	user.PasswordHash = string(hashedPassword)
-	return s.userRepo.Update(nil, user)
+	return s.updateWithNewPassword(user, newPassword, currentSessionID)
 }
 
 // SetUserLibraries 사용자의 접근 가능 라이브러리 설정 (관리자용)

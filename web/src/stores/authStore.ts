@@ -68,7 +68,13 @@ export const useAuthStore = create<AuthState>()(
           // 쿠키 또는 localStorage 토큰으로 인증 확인
           const response = await authAPI.me();
           set({ user: response.data, isAuthenticated: true, isLoading: false });
-        } catch {
+        } catch (error) {
+          const err = error as { response?: { status?: number } };
+          if (err.response?.status !== 401) {
+            // 네트워크 오류나 5xx로 확인하지 못했을 뿐이므로 저장된 로그인 상태를 그대로 쓴다.
+            set({ isLoading: false });
+            return;
+          }
           localStorage.removeItem("access_token");
           localStorage.removeItem("refresh_token");
           set({ user: null, isAuthenticated: false, isLoading: false });

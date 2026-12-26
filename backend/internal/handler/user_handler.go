@@ -6,14 +6,16 @@ import (
 	"github.com/aha-hyeong/kumiho/backend/internal/middleware"
 	"github.com/aha-hyeong/kumiho/backend/internal/model"
 	"github.com/aha-hyeong/kumiho/backend/internal/service"
+	"github.com/aha-hyeong/kumiho/backend/internal/sse"
 )
 
 type UserHandler struct {
 	authService *service.AuthService
+	hub         *sse.Hub
 }
 
-func NewUserHandler(authService *service.AuthService) *UserHandler {
-	return &UserHandler{authService: authService}
+func NewUserHandler(authService *service.AuthService, hub *sse.Hub) *UserHandler {
+	return &UserHandler{authService: authService, hub: hub}
 }
 
 // CreateUserRequest 사용자 생성 요청
@@ -240,7 +242,9 @@ func (h *UserHandler) Update(c *fiber.Ctx) error {
 		}
 	}
 
-	user, err := h.authService.UpdateUser(targetID, req.Nickname, req.Password, userRole, req.CanDownload)
+	// 자기 비밀번호를 바꿀 때만 지금 쓰는 세션이 남는다. 다른 사용자의 세션은 모두 삭제된다.
+	currentSessionID, _ := c.Locals("sessionID").(string)
+	user, err := h.authService.UpdateUser(targetID, currentSessionID, req.Nickname, req.Password, userRole, req.CanDownload)
 	if err != nil {
 		if err == service.ErrUserNotFound {
 			return c.Status(fiber.StatusNotFound).JSON(fiber.Map{
@@ -250,6 +254,10 @@ func (h *UserHandler) Update(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
 			"error": "failed to update user",
 		})
+	}
+
+	if req.Password != "" {
+		h.hub.DisconnectOtherSessions(targetID, currentSessionID)
 	}
 
 	return c.JSON(user)

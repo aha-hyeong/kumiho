@@ -463,6 +463,7 @@ export const PdfChapterViewer = forwardRef<ViewerAnimationHandles, PdfChapterVie
       const basePdfUrl = `${API_BASE_URL}/chapters/${chapterId}/pdf`;
       const requestedChapterId = chapterId;
       let hasRetriedAfterRefresh = false;
+      let lastUsedToken: string | null = null;
 
       const buildGetDocumentOptions = (disableWorker: boolean, preferQueryToken: boolean): PdfGetDocumentOptions => {
         // Pass Bearer token only when a valid-looking access token exists.
@@ -475,6 +476,7 @@ export const PdfChapterViewer = forwardRef<ViewerAnimationHandles, PdfChapterVie
         try {
           if (typeof window !== "undefined" && window.localStorage) {
             const token = window.localStorage.getItem("access_token");
+            lastUsedToken = token;
             const isLikelyJwt = typeof token === "string" && token.split(".").length === 3;
             if (isLikelyJwt) {
               const queryUrl = `${basePdfUrl}?token=${encodeURIComponent(token)}`;
@@ -533,7 +535,7 @@ export const PdfChapterViewer = forwardRef<ViewerAnimationHandles, PdfChapterVie
           if (!hasRetriedAfterRefresh) {
             hasRetriedAfterRefresh = true;
             try {
-              await refreshAccessTokenForNonAxiosFlow();
+              await refreshAccessTokenForNonAxiosFlow(lastUsedToken);
               return await loadWithPhase(disableWorker, false);
             } catch (refreshOrRetryErr) {
               console.warn("PDF refresh/retry failed, trying query token fallback", refreshOrRetryErr);

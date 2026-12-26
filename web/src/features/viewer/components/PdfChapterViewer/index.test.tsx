@@ -594,6 +594,7 @@ describe("PdfChapterViewer PDF load logic", () => {
 
       await waitFor(() => expect(onDocumentLoad).toHaveBeenCalledWith(4));
       expect(mockRefreshAccessTokenForNonAxiosFlow).toHaveBeenCalledTimes(1);
+      expect(mockRefreshAccessTokenForNonAxiosFlow).toHaveBeenCalledWith(jwtToken);
       expect(mockGetDocument.mock.calls[0][0].url).not.toContain("?token=");
       expect(mockGetDocument.mock.calls[1][0].url).toContain("?token=");
     } finally {

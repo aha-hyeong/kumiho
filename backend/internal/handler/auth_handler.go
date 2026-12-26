@@ -37,11 +37,11 @@ func (h *AuthHandler) setAuthCookies(c *fiber.Ctx, tokens *service.TokenResponse
 		Domain:   h.config.CookieDomain,
 	})
 
-	// Refresh Token 쿠키 (7일)
+	// Refresh Token 쿠키 (세션과 같은 기간)
 	c.Cookie(&fiber.Cookie{
 		Name:     "refresh_token",
 		Value:    tokens.RefreshToken,
-		Expires:  time.Now().Add(7 * 24 * time.Hour),
+		Expires:  time.Now().Add(service.SessionLifetime),
 		HTTPOnly: true,
 		Secure:   h.config.CookieSecure,
 		SameSite: "Lax",
@@ -248,11 +248,19 @@ func (h *AuthHandler) Refresh(c *fiber.Ctx) error {
 	}
 
 	tokens, err := h.authService.RefreshToken(refreshToken)
-	if err != nil {
-		// 토큰 갱신 실패 시 쿠키도 삭제
-		h.clearAuthCookies(c)
+	if err == service.ErrInvalidRefreshToken || err == service.ErrRefreshTokenReplaced {
+		// 다른 탭이 먼저 갱신했다면 브라우저가 방금 받은 새 쿠키를 지우지 않도록 그대로 둔다
+		if err == service.ErrInvalidRefreshToken {
+			h.clearAuthCookies(c)
+		}
 		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{
 			"error": "invalid or expired refresh token",
+		})
+	}
+	if err != nil {
+		// 서버 쪽 실패는 로그인과 무관하므로 쿠키를 그대로 둔다
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
+			"error": "failed to refresh token",
 		})
 	}
 
@@ -346,6 +354,7 @@ func (h *AuthHandler) UpdateProfile(c *fiber.Ctx) error {
 // PUT /api/v1/auth/me/password
 func (h *AuthHandler) ChangePassword(c *fiber.Ctx) error {
 	userID := middleware.GetUserID(c)
+	currentSessionID, _ := c.Locals("sessionID").(string)
 
 	type ChangePasswordRequest struct {
 		OldPassword string `json:"old_password"`
@@ -371,7 +380,7 @@ func (h *AuthHandler) ChangePassword(c *fiber.Ctx) error {
 		})
 	}
 
-	if err := h.authService.ChangePassword(userID, req.OldPassword, req.NewPassword); err != nil {
+	if err := h.authService.ChangePassword(userID, currentSessionID, req.OldPassword, req.NewPassword); err != nil {
 		if err == service.ErrInvalidCredentials {
 			return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{
 				"error": "invalid old password",
@@ -381,6 +390,8 @@ func (h *AuthHandler) ChangePassword(c *fiber.Ctx) error {
 			"error": "failed to change password",
 		})
 	}
+
+	h.hub.DisconnectOtherSessions(userID, currentSessionID)
 
 	return c.JSON(fiber.Map{
 		"message": "password changed successfully",

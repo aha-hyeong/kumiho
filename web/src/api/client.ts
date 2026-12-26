@@ -36,15 +36,62 @@ import type {
 // Docker 및 배포 환경에서 유연하게 대처하기 위해 기본값을 상대 경로로 설정합니다.
 const API_BASE_URL = import.meta.env.VITE_API_URL || "/api/v1";
 
-export async function refreshAccessTokenForNonAxiosFlow(): Promise<{ accessToken: string; refreshToken?: string }> {
+// 다른 탭이 먼저 갱신했을 때, 그 탭이 새 토큰을 저장하기를 기다리는 시간
+const OTHER_TAB_WAIT_MS = 1000;
+const OTHER_TAB_CHECK_INTERVAL_MS = 100;
+
+interface RefreshedTokens {
+  accessToken: string;
+  refreshToken?: string;
+}
+
+let refreshInFlight: Promise<RefreshedTokens> | null = null;
+
+/**
+ * 401을 받은 요청이 다시 쓸 토큰을 구한다.
+ * 서버는 갱신할 때마다 이전 refresh 토큰을 무효로 만들므로, 탭마다 갱신 요청을 한 번에 하나만 보낸다.
+ * @param failedToken 401을 받은 요청이 쓴 access 토큰. 그 뒤에 저장된 새 토큰이 있으면 갱신하지 않고 그것을 쓴다.
+ */
+export async function refreshAccessTokenForNonAxiosFlow(failedToken: string | null): Promise<RefreshedTokens> {
+  const newerToken = findNewerToken(failedToken);
+  if (newerToken) return { accessToken: newerToken };
+
+  refreshInFlight ??= refreshOrUseOtherTabToken(failedToken).finally(() => {
+    refreshInFlight = null;
+  });
+  return refreshInFlight;
+}
+
+function findNewerToken(failedToken: string | null): string | null {
+  const storedToken = localStorage.getItem("access_token");
+  return storedToken === failedToken ? null : storedToken;
+}
+
+async function refreshOrUseOtherTabToken(failedToken: string | null): Promise<RefreshedTokens> {
+  try {
+    return await requestNewTokens();
+  } catch (error) {
+    if (getErrorStatus(error) !== 401) throw error;
+
+    // 다른 탭이 먼저 갱신해서 거부됐을 수 있다.
+    for (let waited = 0; waited < OTHER_TAB_WAIT_MS; waited += OTHER_TAB_CHECK_INTERVAL_MS) {
+      const newerToken = findNewerToken(failedToken);
+      if (newerToken) return { accessToken: newerToken };
+      await new Promise((resolve) => setTimeout(resolve, OTHER_TAB_CHECK_INTERVAL_MS));
+    }
+    throw error;
+  }
+}
+
+async function requestNewTokens(): Promise<RefreshedTokens> {
   let response;
   try {
     // 1차: 쿠키 기반 refresh 시도
     response = await axios.post(`${API_BASE_URL}/auth/refresh`, {}, { withCredentials: true });
   } catch (cookieError) {
-    // 2차: 쿠키 실패 시 localStorage의 refresh_token 폴백
+    // 2차: 쿠키가 없거나 거부되면 localStorage의 refresh_token 폴백
     const storedRefreshToken = localStorage.getItem("refresh_token");
-    if (!storedRefreshToken) throw cookieError;
+    if (!isRefreshRefused(cookieError) || !storedRefreshToken) throw cookieError;
     response = await axios.post(
       `${API_BASE_URL}/auth/refresh`,
       { refresh_token: storedRefreshToken },
@@ -63,6 +110,17 @@ export async function refreshAccessTokenForNonAxiosFlow(): Promise<{ accessToken
   }
 
   return { accessToken: access_token, refreshToken: refresh_token };
+}
+
+function getErrorStatus(error: unknown) {
+  return axios.isAxiosError(error) ? error.response?.status : undefined;
+}
+
+// 서버가 갱신을 거부했는지 확인한다(400: 보낸 토큰이 없음, 401: 쓸 수 없는 토큰).
+// 네트워크 오류와 5xx는 로그인이 끝났다는 뜻이 아니다.
+function isRefreshRefused(error: unknown) {
+  const status = getErrorStatus(error);
+  return status === 400 || status === 401;
 }
 
 export const api = axios.create({
@@ -102,16 +160,21 @@ api.interceptors.response.use(
 
     // 401 에러이고 재시도하지 않은 요청인 경우
     if (error.response?.status === 401 && !originalRequest._retry) {
-      originalRequest._retry = true;
+      const failedToken = originalRequest.headers.Authorization?.replace("Bearer ", "") ?? null;
+      // 이미 저장된 새 토큰으로 다시 보내는 것이라면, 그 토큰도 만료됐을 때 한 번 갱신할 수 있게 둔다.
+      originalRequest._retry = !findNewerToken(failedToken);
 
       try {
-        const { accessToken } = await refreshAccessTokenForNonAxiosFlow();
+        const { accessToken } = await refreshAccessTokenForNonAxiosFlow(failedToken);
 
         // 원래 요청에 새 토큰 추가 후 재시도
         originalRequest.headers.Authorization = `Bearer ${accessToken}`;
         return api(originalRequest);
-      } catch {
-        // refresh 실패 시 로그아웃 처리
+      } catch (refreshError) {
+        // 네트워크 오류나 5xx로 갱신하지 못했으면 로그인 상태를 그대로 둔다.
+        if (!isRefreshRefused(refreshError)) return Promise.reject(refreshError);
+
+        // 서버가 갱신을 거부했을 때만 로그아웃 처리
         localStorage.removeItem("access_token");
         localStorage.removeItem("refresh_token");
 
