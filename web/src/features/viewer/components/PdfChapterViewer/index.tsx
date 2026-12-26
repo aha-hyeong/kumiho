@@ -533,7 +533,7 @@ export const PdfChapterViewer = forwardRef<ViewerAnimationHandles, PdfChapterVie
           return await loadWithPhase(disableWorker, false);
         } catch (err) {
           // 401이 아닐 때도 갱신하면, 읽는 중에 페이지를 떠나 끊긴 요청(Firefox)이 갱신을 시작하고
-          // 그 응답은 받지 못해 로그인이 풀린다.
+          // 그 응답은 받지 못해 로그인이 풀릴 수 있다.
           if ((err as { status?: number }).status === 401 && !hasRetriedAfterRefresh) {
             hasRetriedAfterRefresh = true;
             try {

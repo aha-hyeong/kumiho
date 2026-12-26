@@ -3,6 +3,7 @@ package service
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -123,68 +124,114 @@ func TestRefreshExtendsSessionStoredByOlderVersion(t *testing.T) {
 	}
 }
 
-// startWhileSaving statement를 저장하는 동안 run을 시작하고, run이 이전 값을 읽을 시간을 준 뒤 저장을 마친다.
-func startWhileSaving(t *testing.T, statement string, run func()) {
-	t.Helper()
-	tx, err := database.DB.Begin()
-	if err != nil {
-		t.Fatal(err)
+// 여러 탭이 같은 토큰으로 갱신하면 모두 같은 새 토큰을 받고, 그 토큰은 다음 갱신에 쓸 수 있어야 한다.
+func TestConcurrentRefreshesOfOneTokenGetTheSameToken(t *testing.T) {
+	auth, tokens := newSignedInService(t)
+
+	renewed := make([]string, 16)
+	var wg sync.WaitGroup
+	for i := range renewed {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			answer, err := auth.RefreshToken(tokens.RefreshToken)
+			if err != nil {
+				t.Errorf("RefreshToken() error = %v", err)
+				return
+			}
+			renewed[i] = answer.RefreshToken
+		}()
 	}
-	if _, err := tx.Exec(statement); err != nil {
-		t.Fatal(err)
+	wg.Wait()
+
+	if different := slices.Compact(slices.Sorted(slices.Values(renewed))); len(different) != 1 {
+		t.Fatalf("refreshes of one token got %d different tokens, want 1", len(different))
 	}
-	run()
-	time.Sleep(200 * time.Millisecond)
-	if err := tx.Commit(); err != nil {
-		t.Fatal(err)
+	if _, err := auth.RefreshToken(renewed[0]); err != nil {
+		t.Fatalf("refresh with the new token: %v", err)
 	}
 }
 
-func TestConcurrentRefreshesOfOneTokenHaveOneWinner(t *testing.T) {
+func TestOnlyTheLastReplacedTokenIsAnsweredAgain(t *testing.T) {
 	auth, tokens := newSignedInService(t)
 
-	const requests = 16
-	winners := make(chan *TokenResponse, requests)
-	var wg sync.WaitGroup
-	// 다른 저장이 끝나기를 기다리게 해서, 모든 요청이 같은 토큰을 확인한 뒤에 세션을 바꾸게 한다.
-	startWhileSaving(t, `UPDATE users SET nickname = nickname`, func() {
-		for range requests {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				renewed, err := auth.RefreshToken(tokens.RefreshToken)
-				switch err {
-				case nil:
-					winners <- renewed
-				case ErrRefreshTokenReplaced:
-				default:
-					t.Errorf("RefreshToken() error = %v", err)
-				}
-			}()
+	// 1초 안에 여러 번 갱신해도 토큰은 매번 바뀐다.
+	issued := []string{tokens.RefreshToken}
+	for range 5 {
+		renewed, err := auth.RefreshToken(issued[len(issued)-1])
+		if err != nil {
+			t.Fatal(err)
 		}
-	})
-	wg.Wait()
-
-	if len(winners) != 1 {
-		t.Fatalf("%d of %d concurrent refreshes succeeded, want 1", len(winners), requests)
+		if slices.Contains(issued, renewed.RefreshToken) {
+			t.Fatal("refresh returned a token issued before")
+		}
+		issued = append(issued, renewed.RefreshToken)
 	}
-	// 성공했다고 답한 토큰은 다음 갱신에도 쓸 수 있어야 한다.
-	if _, err := auth.RefreshToken((<-winners).RefreshToken); err != nil {
-		t.Fatalf("winner's token was replaced by another request: %v", err)
+
+	current, replaced, older := issued[5], issued[4], issued[:4]
+	for _, token := range older {
+		if _, err := auth.RefreshToken(token); err != ErrRefreshTokenReplaced {
+			t.Errorf("older token: err = %v, want %v", err, ErrRefreshTokenReplaced)
+		}
+	}
+	if again, err := auth.RefreshToken(replaced); err != nil || again.RefreshToken != current {
+		t.Errorf("last replaced token: err = %v, want the current token again", err)
+	}
+}
+
+func TestReplacedTokenIsAnsweredAgainForTwoMinutes(t *testing.T) {
+	for age, want := range map[time.Duration]error{
+		2*time.Minute - 10*time.Second: nil,
+		2*time.Minute + 10*time.Second: ErrRefreshTokenReplaced,
+	} {
+		t.Run(age.String(), func(t *testing.T) {
+			auth, tokens := newSignedInService(t)
+			claims, err := auth.ValidateToken(tokens.RefreshToken)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// age 전에 갱신한 상태로 만든다.
+			sessionID, oldHash, renewedAt := claims["sid"].(string), repository.HashToken(tokens.RefreshToken), time.Now().Add(-age)
+			renewed, err := auth.generateTokens(tokens.User, sessionID, oldHash, renewedAt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			updated, err := auth.sessionRepo.UpdateTokenHash(nil, sessionID, oldHash, repository.HashToken(renewed.RefreshToken), renewedAt.Add(SessionLifetime))
+			if err != nil || !updated {
+				t.Fatalf("updated = %v, err = %v", updated, err)
+			}
+
+			again, err := auth.RefreshToken(tokens.RefreshToken)
+			if err != want {
+				t.Errorf("refresh with the replaced token: err = %v, want %v", err, want)
+			}
+			if err == nil {
+				if again.RefreshToken != renewed.RefreshToken {
+					t.Error("refresh with the replaced token returned another refresh token")
+				}
+				access, err := auth.ValidateToken(again.AccessToken)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if expiresAt, err := access.GetExpirationTime(); err != nil || (time.Until(expiresAt.Time)-time.Hour).Abs() > time.Minute {
+					t.Errorf("access token expires at %v, err = %v, want an hour from now", expiresAt, err)
+				}
+			}
+			if _, err := auth.RefreshToken(renewed.RefreshToken); err != nil {
+				t.Errorf("refresh with the new token: %v", err)
+			}
+		})
 	}
 }
 
 // 비밀번호를 바꾸면 다른 로그인이 모두 끝나야 하므로, 그때 진행 중이던 로그인도 이전 비밀번호로는 성공하면 안 된다.
 func TestLoginFailsWhenPasswordChangesMeanwhile(t *testing.T) {
 	auth, _ := newSignedInService(t)
-	result := make(chan error, 1)
-	startWhileSaving(t, `UPDATE users SET password_hash = 'changed'`, func() {
-		go func() {
-			_, err := auth.Login(&LoginRequest{Username: "admin", Password: "password123"}, &LoginContext{UserAgent: "test", IPAddress: "127.0.0.1"})
-			result <- err
-		}()
-	})
-	if err := <-result; err != ErrInvalidCredentials {
+	// 로그인이 비밀번호를 확인한 뒤 세션을 저장할 때 비밀번호가 바뀐다.
+	if _, err := database.DB.Exec(`CREATE TRIGGER change_password AFTER INSERT ON sessions BEGIN UPDATE users SET password_hash = 'changed'; END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := auth.Login(&LoginRequest{Username: "admin", Password: "password123"}, &LoginContext{UserAgent: "test", IPAddress: "127.0.0.1"}); err != ErrInvalidCredentials {
 		t.Errorf("Login() error = %v, want %v", err, ErrInvalidCredentials)
 	}
 	var sessions int

@@ -30,18 +30,24 @@ func TestSessionExpiresOnTimeInAnyTimeZone(t *testing.T) {
 	for _, zone := range []*time.Location{time.UTC, time.FixedZone("UTC+9", 9*60*60), time.FixedZone("UTC-5", -5*60*60)} {
 		for left, want := range map[time.Duration]error{time.Minute: nil, -time.Minute: sql.ErrNoRows} {
 			expiresAt := time.Now().Add(left).In(zone)
-			session := &model.Session{UserID: userID, RefreshTokenHash: "first", ExpiresAt: expiresAt}
-			if err := repo.Create(nil, session); err != nil {
-				t.Fatal(err)
+			created := &model.Session{UserID: userID, RefreshTokenHash: "first", ExpiresAt: expiresAt}
+			renewed := &model.Session{UserID: userID, RefreshTokenHash: "first", ExpiresAt: time.Now().Add(time.Hour)}
+			for _, session := range []*model.Session{created, renewed} {
+				if err := repo.Create(nil, session); err != nil {
+					t.Fatal(err)
+				}
 			}
-			if _, err := repo.FindByID(nil, session.ID); err != want {
-				t.Errorf("%v: created with %v left: err = %v, want %v", zone, left, err, want)
+			if updated, err := repo.UpdateTokenHash(nil, renewed.ID, "first", "second", expiresAt); err != nil || !updated {
+				t.Fatalf("updated = %v, err = %v", updated, err)
 			}
-			if _, err := repo.UpdateTokenHash(nil, session.ID, "first", "second", expiresAt); err != nil {
-				t.Fatal(err)
+			for name, session := range map[string]*model.Session{"created": created, "renewed": renewed} {
+				if _, err := repo.FindByID(nil, session.ID); err != want {
+					t.Errorf("%v: %s with %v left: err = %v, want %v", zone, name, left, err, want)
+				}
 			}
-			if _, err := repo.FindByID(nil, session.ID); err != want {
-				t.Errorf("%v: updated with %v left: err = %v, want %v", zone, left, err, want)
+			// 만료된 세션은 갱신해도 되살아나지 않는다.
+			if updated, err := repo.UpdateTokenHash(nil, created.ID, "first", "second", time.Now().Add(time.Hour)); err != nil || updated != (want == nil) {
+				t.Errorf("%v: renewing with %v left: updated = %v, err = %v", zone, left, updated, err)
 			}
 		}
 	}

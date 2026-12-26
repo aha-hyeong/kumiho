@@ -97,7 +97,8 @@ func (s *authTestServer) refresh(refreshToken string) *http.Response {
 func TestAuthCookiesExpireWithTheirTokens(t *testing.T) {
 	server := newAuthTestServer(t)
 	tokens, loginResponse := server.login("reader")
-	for name, res := range map[string]*http.Response{"login": loginResponse, "refresh": server.refresh(tokens.RefreshToken)} {
+	refresh, sameRefresh := server.refresh(tokens.RefreshToken), server.refresh(tokens.RefreshToken)
+	for name, res := range map[string]*http.Response{"login": loginResponse, "refresh": refresh, "same refresh again": sameRefresh} {
 		lifetimes := map[string]time.Duration{}
 		for _, cookie := range res.Cookies() {
 			lifetimes[cookie.Name] = time.Until(cookie.Expires)
@@ -117,16 +118,15 @@ func TestRefreshClearsCookiesOnlyWhenSignInEnded(t *testing.T) {
 		prepare string              // 갱신하기 전에 데이터베이스에 할 일
 		change  func(jwt.MapClaims) // 로그인할 때 받은 토큰과 다른 점
 		status  int
-		code    string
 		cleared bool
 	}{
-		{"session was signed out", `DELETE FROM sessions`, asIssued, http.StatusUnauthorized, "", true},
-		{"user was deleted", `DELETE FROM users`, asIssued, http.StatusUnauthorized, "", true},
-		{"expired token", ``, func(claims jwt.MapClaims) { claims["exp"] = time.Now().Add(-time.Minute).Unix() }, http.StatusUnauthorized, "", true},
-		{"token without a session ID", ``, func(claims jwt.MapClaims) { delete(claims, "sid") }, http.StatusUnauthorized, "", true},
-		{"another tab renewed first", ``, func(claims jwt.MapClaims) { claims["jti"] = "older" }, http.StatusUnauthorized, "REFRESH_TOKEN_REPLACED", false},
-		{"session cannot be read", `ALTER TABLE sessions RENAME TO unreadable`, asIssued, http.StatusInternalServerError, "", false},
-		{"session cannot be saved", `CREATE TRIGGER broken BEFORE UPDATE ON sessions BEGIN SELECT RAISE(ABORT, 'broken'); END`, asIssued, http.StatusInternalServerError, "", false},
+		{"session was signed out", `DELETE FROM sessions`, asIssued, http.StatusUnauthorized, true},
+		{"user was deleted", `DELETE FROM users`, asIssued, http.StatusUnauthorized, true},
+		{"expired token", ``, func(claims jwt.MapClaims) { claims["exp"] = time.Now().Add(-time.Minute).Unix() }, http.StatusUnauthorized, true},
+		{"token without a session ID", ``, func(claims jwt.MapClaims) { delete(claims, "sid") }, http.StatusUnauthorized, true},
+		{"older token of a session in use", ``, func(claims jwt.MapClaims) { claims["jti"] = "older" }, http.StatusUnauthorized, false},
+		{"session cannot be saved", `CREATE TRIGGER broken BEFORE UPDATE ON sessions BEGIN SELECT RAISE(ABORT, 'broken'); END`, asIssued, http.StatusInternalServerError, false},
+		{"session cannot be read", `UPDATE sessions SET refresh_token_hash = 'newer', browser = NULL`, asIssued, http.StatusInternalServerError, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			server := newAuthTestServer(t)
@@ -145,12 +145,8 @@ func TestRefreshClearsCookiesOnlyWhenSignInEnded(t *testing.T) {
 			}
 
 			res := server.refresh(token)
-			var answer struct{ Code string }
-			if err := json.NewDecoder(res.Body).Decode(&answer); err != nil {
-				t.Fatal(err)
-			}
-			if res.StatusCode != tt.status || answer.Code != tt.code {
-				t.Errorf("status = %d, code = %q, want %d, %q", res.StatusCode, answer.Code, tt.status, tt.code)
+			if res.StatusCode != tt.status {
+				t.Errorf("status = %d, want %d", res.StatusCode, tt.status)
 			}
 			cleared := map[string]bool{}
 			for _, cookie := range res.Cookies() {

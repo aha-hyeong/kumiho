@@ -175,11 +175,12 @@ func (r *SessionRepository) UpdateLastActive(q database.Queryer, id string) erro
 }
 
 // UpdateTokenHash 세션의 토큰 해시를 바꾸고 만료를 늘린다 (토큰 발급 및 리프레시 시).
-// 저장된 해시가 oldHash일 때만 바꾼다. 같은 토큰으로 동시에 갱신하면 한 요청만 true를 받는다.
+// 만료되지 않은 세션에 저장된 해시가 oldHash일 때만 바꾼다. 같은 토큰으로 동시에 갱신하면 한 요청만 true를 받는다.
 func (r *SessionRepository) UpdateTokenHash(q database.Queryer, id, oldHash, newHash string, expiresAt time.Time) (bool, error) {
 	db := database.GetQueryer(q)
 	result, err := db.Exec(
-		`UPDATE sessions SET refresh_token_hash = ?, last_active_at = datetime('now'), expires_at = ? WHERE id = ? AND refresh_token_hash = ?`,
+		`UPDATE sessions SET refresh_token_hash = ?, last_active_at = datetime('now'), expires_at = ?
+		WHERE id = ? AND refresh_token_hash = ? AND expires_at > datetime('now')`,
 		newHash, expiresAt.UTC(), id, oldHash,
 	)
 	if err != nil {

@@ -248,16 +248,11 @@ func (h *AuthHandler) Refresh(c *fiber.Ctx) error {
 	}
 
 	tokens, err := h.authService.RefreshToken(refreshToken)
-	if err == service.ErrRefreshTokenReplaced {
-		// 로그인은 살아 있고 다른 탭이 먼저 갱신했다. 브라우저가 방금 받은 새 쿠키를 지우지 않고,
-		// 웹이 로그아웃하지 않고 그 탭의 새 토큰을 기다리도록 code로 알린다.
-		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{
-			"code":  "REFRESH_TOKEN_REPLACED",
-			"error": "refresh token already replaced",
-		})
-	}
-	if err == service.ErrInvalidRefreshToken {
-		h.clearAuthCookies(c)
+	if err == service.ErrInvalidRefreshToken || err == service.ErrRefreshTokenReplaced {
+		// 로그인이 살아 있으면 다른 탭이 이미 받은 새 쿠키가 지워지지 않게 그대로 둔다
+		if err == service.ErrInvalidRefreshToken {
+			h.clearAuthCookies(c)
+		}
 		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{
 			"error": "invalid or expired refresh token",
 		})

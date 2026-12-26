@@ -36,12 +36,8 @@ import type {
 // Docker 및 배포 환경에서 유연하게 대처하기 위해 기본값을 상대 경로로 설정합니다.
 const API_BASE_URL = import.meta.env.VITE_API_URL || "/api/v1";
 
-// 다른 탭이 먼저 갱신했을 때, 그 탭이 새 토큰을 저장하기를 기다리는 시간
-const OTHER_TAB_WAIT_MS = 5000;
-const OTHER_TAB_CHECK_INTERVAL_MS = 100;
-
 // 응답 없는 갱신 하나가 탭의 모든 요청을 붙잡지 않게 하는 한도.
-// 서버가 바꾼 토큰을 받기 전에 끊지 않도록, 서버가 DB를 기다리는 시간(30초)보다 길게 둔다.
+// 서버가 DB를 기다리는 시간(30초)보다 길고, 바뀐 토큰에 같은 답을 주는 시간(2분)보다 짧아야 한다.
 const REFRESH_TIMEOUT_MS = 40000;
 
 interface RefreshedTokens {
@@ -52,38 +48,30 @@ interface RefreshedTokens {
 let refreshInFlight: Promise<RefreshedTokens> | null = null;
 
 /**
- * 401을 받은 요청이 다시 쓸 토큰을 구한다.
- * 서버는 갱신할 때마다 이전 refresh 토큰을 무효로 만들므로, 탭마다 갱신 요청을 한 번에 하나만 보낸다.
+ * 401을 받은 요청이 다시 쓸 토큰을 구한다. 갱신 요청은 탭마다 한 번에 하나만 보낸다.
+ * 여러 탭이 같은 refresh 토큰으로 갱신하면 서버가 모두에게 같은 새 토큰을 준다.
  * @param failedToken 401을 받은 요청이 쓴 access 토큰. 그 뒤에 저장된 새 토큰이 있으면 갱신하지 않고 그것을 쓴다.
  */
 export async function refreshAccessTokenForNonAxiosFlow(failedToken: string | null): Promise<RefreshedTokens> {
   const newerToken = findNewerToken(failedToken);
   if (newerToken) return { accessToken: newerToken };
 
-  refreshInFlight ??= refreshOrUseOtherTabToken(failedToken).finally(() => {
-    refreshInFlight = null;
-  });
+  refreshInFlight ??= requestNewTokens()
+    .catch((error) => {
+      // 갱신하지 못했어도 그사이 다른 탭이 갱신했거나 새로 로그인했으면 그 토큰을 쓴다.
+      const savedToken = findNewerToken(failedToken);
+      if (savedToken) return { accessToken: savedToken };
+      throw error;
+    })
+    .finally(() => {
+      refreshInFlight = null;
+    });
   return refreshInFlight;
 }
 
 function findNewerToken(failedToken: string | null): string | null {
   const storedToken = localStorage.getItem("access_token");
   return storedToken === failedToken ? null : storedToken;
-}
-
-async function refreshOrUseOtherTabToken(failedToken: string | null): Promise<RefreshedTokens> {
-  try {
-    return await requestNewTokens();
-  } catch (error) {
-    // 로그인은 살아 있고 다른 탭이 먼저 갱신했다면, 그 탭이 새 토큰을 받아 저장할 때까지 기다린다.
-    const waitMs = isTokenReplaced(error) ? OTHER_TAB_WAIT_MS : 0;
-    for (let waited = 0; ; waited += OTHER_TAB_CHECK_INTERVAL_MS) {
-      const newerToken = findNewerToken(failedToken);
-      if (newerToken) return { accessToken: newerToken };
-      if (waited >= waitMs) throw error;
-      await new Promise((resolve) => setTimeout(resolve, OTHER_TAB_CHECK_INTERVAL_MS));
-    }
-  }
 }
 
 async function requestNewTokens(): Promise<RefreshedTokens> {
@@ -121,11 +109,6 @@ async function requestNewTokens(): Promise<RefreshedTokens> {
 function isRefreshRefused(error: unknown) {
   const status = axios.isAxiosError(error) ? error.response?.status : undefined;
   return status === 400 || status === 401;
-}
-
-// 로그인은 살아 있지만 보낸 토큰이 이미 새 토큰으로 바뀌어 거부됐는지 확인한다.
-function isTokenReplaced(error: unknown) {
-  return axios.isAxiosError(error) && error.response?.data?.code === "REFRESH_TOKEN_REPLACED";
 }
 
 export const api = axios.create({
