@@ -191,13 +191,14 @@ func TestSeriesThumbnailFallbackOrder(t *testing.T) {
 	}
 	waitForFill := func(wantFailure bool) {
 		t.Helper()
+		waitForCoverPageFills(t)
 		select {
 		case err := <-fills:
 			if (err != nil) != wantFailure {
 				t.Fatalf("cover page cache write: %v (want failure %t)", err, wantFailure)
 			}
-		case <-time.After(3 * time.Second):
-			t.Fatal("cover page cache write did not finish")
+		default:
+			t.Fatal("cover page cache write did not run")
 		}
 	}
 	exec := func(query string, args ...any) {

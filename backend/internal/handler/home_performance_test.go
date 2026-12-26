@@ -97,11 +97,13 @@ func openCountedDB(t *testing.T, dbPath string) *homeQueryLog {
 	name := fmt.Sprintf("home-counter-%d", atomic.AddUint64(&homeDriverSequence, 1))
 	sql.Register(name, homeCountDriver{log: log})
 	var err error
-	database.DB, err = sql.Open(name, dbPath+"?_foreign_keys=on")
+	database.DB, err = sql.Open(name, dbPath+"?_foreign_keys=on&_busy_timeout=30000")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = database.Close(); database.DB = nil })
+	// Added last, so it runs before the close. A write left running would make the next test's first one drop.
+	t.Cleanup(func() { waitForCoverPageFills(t) })
 	return log
 }
 
