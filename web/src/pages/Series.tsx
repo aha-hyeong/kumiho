@@ -67,7 +67,7 @@ export function SeriesPage() {
     isOpen: boolean;
     type: AlertType;
     message: string;
-    onConfirm?: () => void;
+    onConfirm?: () => void | Promise<void>;
   }>({
     isOpen: false,
     type: "info",
@@ -106,14 +106,12 @@ export function SeriesPage() {
       isOpen: true,
       type: "info",
       message: t("series.alert.download_series_confirm", { title: series.display_title || series.title }),
-      onConfirm: () => {
+      onConfirm: async () => {
         try {
-          const url = downloadAPI.getSeriesUrl(series.id);
-          initiateDownload(url);
+          await initiateDownload(downloadAPI.getSeriesUrl(series.id));
           closeAlert();
-        } catch (error: unknown) {
-          const err = error as { message?: string };
-          showAlert(err.message || t("series.alert.download_failed"), "error");
+        } catch {
+          showAlert(t("series.alert.download_failed"), "error");
         }
       },
     });
@@ -124,14 +122,12 @@ export function SeriesPage() {
       isOpen: true,
       type: "info",
       message: t("series.alert.download_volume_confirm", { title: volume.title }),
-      onConfirm: () => {
+      onConfirm: async () => {
         try {
-          const url = downloadAPI.getVolumeUrl(volume.id);
-          initiateDownload(url);
+          await initiateDownload(downloadAPI.getVolumeUrl(volume.id));
           closeAlert();
-        } catch (error: unknown) {
-          const err = error as { message?: string };
-          showAlert(err.message || t("series.alert.download_failed"), "error");
+        } catch {
+          showAlert(t("series.alert.download_failed"), "error");
         }
       },
     });

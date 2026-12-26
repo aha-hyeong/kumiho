@@ -419,15 +419,26 @@ func (s *AuthService) CreateUser(username, nickname, password string, role model
 		CanDownload:  canDownload,
 	}
 
-	if err := s.userRepo.Create(nil, user); err != nil {
+	// 권한 저장이 실패하면 사용자도 만들지 않는다. 사용자만 남으면 같은 ID로 다시 만들 수 없다.
+	tx, err := database.DB.BeginTx(context.Background(), nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if err := s.userRepo.Create(tx, user); err != nil {
 		return nil, err
 	}
 
 	// 라이브러리 권한 설정
 	if len(libraryIDs) > 0 {
-		if err := s.userRepo.SetUserLibraries(nil, user.ID, libraryIDs); err != nil {
+		if err := s.userRepo.SetUserLibraries(tx, user.ID, libraryIDs); err != nil {
 			return nil, err
 		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, err
 	}
 
 	return user, nil
@@ -531,8 +542,18 @@ func (s *AuthService) ChangePassword(userID, currentSessionID, oldPassword, newP
 }
 
 // SetUserLibraries 사용자의 접근 가능 라이브러리 설정 (관리자용)
+// 저장이 실패하면 이전 설정이 그대로 남는다.
 func (s *AuthService) SetUserLibraries(userID string, libraryIDs []string) error {
-	return s.userRepo.SetUserLibraries(nil, userID, libraryIDs)
+	tx, err := database.DB.BeginTx(context.Background(), nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if err := s.userRepo.SetUserLibraries(tx, userID, libraryIDs); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // GetAllowedLibraryIDs 사용자의 접근 가능 라이브러리 ID 목록 조회
@@ -562,6 +583,11 @@ func (s *AuthService) IsLibraryAllowed(userID, libraryID string) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// IsHiddenFromUser 시리즈, 볼륨, 챕터, 페이지가 사용자에게 허용되지 않은 라이브러리에 있는지 확인
+func (s *AuthService) IsHiddenFromUser(userID string, resource repository.LibraryResource, id string) (bool, error) {
+	return s.userRepo.IsHiddenFromUser(nil, userID, resource, id)
 }
 
 // === 세션 관리 ===

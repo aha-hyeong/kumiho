@@ -129,6 +129,7 @@ func (r *UserRepository) UpdateNickname(q database.Queryer, id, nickname string)
 }
 
 // SetUserLibraries 사용자의 접근 가능 라이브러리 목록 설정
+// 지우고 다시 넣으므로 트랜잭션 안에서 호출한다. 그러지 않으면 넣기가 실패했을 때 권한이 모두 사라진다.
 func (r *UserRepository) SetUserLibraries(q database.Queryer, userID string, libraryIDs []string) error {
 	q = database.GetQueryer(q)
 

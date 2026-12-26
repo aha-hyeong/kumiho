@@ -1027,7 +1027,7 @@ func (h *ImageHandler) ServeChapterEpub(c *fiber.Ctx) error {
 	}
 
 	c.Set("Accept-Ranges", "bytes")
-	return c.SendFile(realFullPath)
+	return sendFile(c, realFullPath)
 }
 
 // isArchiveFile 아카이브 파일 여부 확인
@@ -1420,7 +1420,7 @@ func (h *ImageHandler) ServeChapterPDF(c *fiber.Ctx) error {
 
 	c.Set("Content-Type", "application/pdf")
 	c.Set("Accept-Ranges", "bytes")
-	return c.SendFile(realFullPath)
+	return sendFile(c, realFullPath)
 }
 
 // findFirstAvailableChapterRecursively 볼륨 계층 구조 내에서 첫 번째로 사용 가능한 챕터를 재귀적으로 찾음
