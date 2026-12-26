@@ -70,7 +70,15 @@ func waitForCoverPageFills(t *testing.T) {
 	t.Helper()
 	stacks := make([]byte, 1<<20)
 	deadline := time.Now().Add(30 * time.Second)
-	for bytes.Contains(stacks[:runtime.Stack(stacks, true)], []byte("(*SeriesRepository).FindCoverPage")) {
+	for {
+		n := runtime.Stack(stacks, true)
+		if n == len(stacks) { // cut short
+			stacks = make([]byte, 2*n)
+			continue
+		}
+		if !bytes.Contains(stacks[:n], []byte("(*SeriesRepository).FindCoverPage")) {
+			return
+		}
 		if time.Now().After(deadline) {
 			t.Fatal("cover page cache write did not finish")
 		}
