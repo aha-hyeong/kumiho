@@ -191,7 +191,8 @@ func (r *SeriesRepository) findByLibraryID(db database.Queryer, libraryID string
 }
 
 // FindBookmarked 북마크된(좋아요) 특정 사용자의 시리즈 목록 조회
-func (r *SeriesRepository) FindBookmarked(db database.Queryer, userID string) ([]model.Series, error) {
+// isMaster가 아니면 접근할 수 있는 라이브러리의 시리즈만 돌려준다.
+func (r *SeriesRepository) FindBookmarked(db database.Queryer, userID string, isMaster bool) ([]model.Series, error) {
 	db = database.GetQueryer(db)
 	rows, err := db.Query(
 		`SELECT s.id, s.library_id, s.title, s.path, s.thumbnail_path, s.extension, s.created_at, s.updated_at, s.last_content_updated_at, s.thumbnail_version,
@@ -202,8 +203,10 @@ func (r *SeriesRepository) FindBookmarked(db database.Queryer, userID string) ([
 		 JOIN libraries l ON s.library_id = l.id
 		 JOIN user_bookmarks ub ON s.id = ub.series_id
 		 LEFT JOIN series_metadata sm ON s.id = sm.series_id
-		 WHERE ub.user_id = ? ORDER BY s.title`,
-		userID,
+		 WHERE ub.user_id = ?
+		   AND (? OR s.library_id IN (SELECT library_id FROM user_libraries WHERE user_id = ?))
+		 ORDER BY s.title`,
+		userID, isMaster, userID,
 	)
 	if err != nil {
 		return nil, err
@@ -1092,7 +1095,8 @@ func (r *SeriesRepository) UpdateExtension(db database.Queryer, seriesID string,
 }
 
 // GetExtensionsByIDs 여러 시리즈의 확장자 정보 조회
-func (r *SeriesRepository) GetExtensionsByIDs(db database.Queryer, ids []string) (map[string]string, error) {
+// isMaster가 아니면 접근할 수 있는 라이브러리의 시리즈만 돌려준다.
+func (r *SeriesRepository) GetExtensionsByIDs(db database.Queryer, ids []string, userID string, isMaster bool) (map[string]string, error) {
 	if len(ids) == 0 {
 		return make(map[string]string), nil
 	}
@@ -1104,8 +1108,10 @@ func (r *SeriesRepository) GetExtensionsByIDs(db database.Queryer, ids []string)
 		placeholders[i] = "?"
 		args[i] = id
 	}
+	args = append(args, isMaster, userID)
 
-	query := "SELECT id, extension FROM series WHERE id IN (" + strings.Join(placeholders, ",") + ")"
+	query := "SELECT id, extension FROM series WHERE id IN (" + strings.Join(placeholders, ",") + ")" +
+		" AND (? OR library_id IN (SELECT library_id FROM user_libraries WHERE user_id = ?))"
 	rows, err := db.Query(query, args...)
 	if err != nil {
 		return nil, err

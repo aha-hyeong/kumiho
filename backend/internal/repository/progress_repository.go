@@ -177,16 +177,21 @@ func (r *ReadingProgressRepository) FindByUserAndSeries(db database.Queryer, use
 	// 1. 미완독(progress_percent < 100) 우선
 	// 2. 가장 최근 업데이트된 것 (updated_at DESC)
 	// 3. 챕터 번호가 높은 것 (c.chapter_number DESC) - 동점 시 tiebreaker
+	// 4. 먼저 만든 것 (rp.rowid) - 한꺼번에 완독 처리하면 위의 값이 모두 같을 수 있다
+	// 기록에 적힌 볼륨과 챕터는 다른 시리즈의 것일 수 있다. 이 시리즈의 챕터가 적힌 기록만 쓰고,
+	// 볼륨이 적혀 있으면 그 챕터가 속한 볼륨으로 돌려준다.
 	row := db.QueryRow(
-		`SELECT rp.id, rp.user_id, rp.series_id, rp.volume_id, rp.chapter_id, rp.current_page, rp.anchor_page, rp.offset_ratio, rp.total_pages,
+		`SELECT rp.id, rp.user_id, rp.series_id, CASE WHEN rp.volume_id IS NOT NULL THEN c.volume_id END, rp.chapter_id, rp.current_page, rp.anchor_page, rp.offset_ratio, rp.total_pages,
 		 rp.current_position, rp.total_positions, rp.current_time, rp.duration, rp.progress_percent, rp.device_id, rp.device_name, rp.current_cfi, rp.updated_at
 		 FROM reading_progress rp
-		 LEFT JOIN chapters c ON rp.chapter_id = c.id
+		 JOIN chapters c ON rp.chapter_id = c.id
+		 JOIN volumes v ON c.volume_id = v.id AND v.series_id = rp.series_id
 		 WHERE rp.user_id = ? AND rp.series_id = ?
 		 ORDER BY
 		   CASE WHEN rp.progress_percent < 100 THEN 0 ELSE 1 END ASC,
 		   rp.updated_at DESC,
-		   c.chapter_number DESC
+		   c.chapter_number DESC,
+		   rp.rowid
 		 LIMIT 1`,
 		userID, seriesID,
 	)
@@ -347,14 +352,26 @@ func (r *ReadingProgressRepository) DeleteByUserAndChapter(db database.Queryer, 
 	return err
 }
 
-// FindByUser 사용자의 모든 읽기 진행도 조회
-func (r *ReadingProgressRepository) FindByUser(db database.Queryer, userID string) ([]model.ReadingProgress, error) {
+// visibleProgressCondition 접근할 수 없는 라이브러리의 기록을 목록에서 빼는 조건. ?1은 userID, ?2는 isMaster다.
+// 기록(rp)에 적힌 볼륨(v)과 챕터(c)는 다른 시리즈의 것일 수 있으므로, 시리즈와 따로 확인한다.
+const visibleProgressCondition = `(?2 OR NOT EXISTS (
+	SELECT 1 FROM series shown
+	WHERE shown.id IN (rp.series_id, v.series_id, (SELECT series_id FROM volumes WHERE id = c.volume_id))
+	  AND shown.library_id NOT IN (SELECT library_id FROM user_libraries WHERE user_id = ?1)
+))`
+
+// FindByUser 사용자의 모든 읽기 진행도 조회. isMaster가 아니면 접근할 수 없는 라이브러리의 기록을 뺀다.
+func (r *ReadingProgressRepository) FindByUser(db database.Queryer, userID string, isMaster bool) ([]model.ReadingProgress, error) {
 	db = database.GetQueryer(db)
 	rows, err := db.Query(
-		`SELECT id, user_id, series_id, volume_id, chapter_id, current_page, anchor_page, offset_ratio, total_pages,
-		 current_position, total_positions, "current_time", duration, progress_percent, device_id, device_name, current_cfi, updated_at
-		 FROM reading_progress WHERE user_id = ? ORDER BY updated_at DESC`,
-		userID,
+		`SELECT rp.id, rp.user_id, rp.series_id, rp.volume_id, rp.chapter_id, rp.current_page, rp.anchor_page, rp.offset_ratio, rp.total_pages,
+		 rp.current_position, rp.total_positions, rp.current_time, rp.duration, rp.progress_percent, rp.device_id, rp.device_name, rp.current_cfi, rp.updated_at
+		 FROM reading_progress rp
+		 LEFT JOIN chapters c ON rp.chapter_id = c.id
+		 LEFT JOIN volumes v ON rp.volume_id = v.id
+		 WHERE rp.user_id = ?1 AND `+visibleProgressCondition+`
+		 ORDER BY rp.updated_at DESC`,
+		userID, isMaster,
 	)
 	if err != nil {
 		return nil, err
@@ -612,7 +629,8 @@ type DailyActivity struct {
 }
 
 // GetDailyActivity 최근 N일간의 활동량 (각 날짜별 읽은 시리즈 정보 포함)
-func (r *ReadingProgressRepository) GetDailyActivity(db database.Queryer, userID string, days int) ([]DailyActivity, error) {
+// isMaster가 아니면 시리즈 정보는 접근할 수 있는 라이브러리의 것만 넣는다. 활동량은 그대로 센다.
+func (r *ReadingProgressRepository) GetDailyActivity(db database.Queryer, userID string, days int, isMaster bool) ([]DailyActivity, error) {
 	db = database.GetQueryer(db)
 
 	// 1. 각 날짜별 총 활동량 조회
@@ -671,7 +689,7 @@ func (r *ReadingProgressRepository) GetDailyActivity(db database.Queryer, userID
 	seriesRows, err := db.Query(`
 		SELECT date, id, title, thumbnail_path
 		FROM (
-			SELECT strftime('%Y-%m-%d', cc.completed_at, 'localtime') as date, s.id, s.title, s.thumbnail_path
+			SELECT strftime('%Y-%m-%d', cc.completed_at, 'localtime') as date, s.id, s.title, s.thumbnail_path, s.library_id
 			FROM chapter_completions cc
 			JOIN chapters c ON cc.chapter_id = c.id
 			JOIN volumes v ON c.volume_id = v.id
@@ -680,16 +698,17 @@ func (r *ReadingProgressRepository) GetDailyActivity(db database.Queryer, userID
 			
 			UNION ALL
 			
-			SELECT strftime('%Y-%m-%d', rp.updated_at, 'localtime') as date, s.id, s.title, s.thumbnail_path
+			SELECT strftime('%Y-%m-%d', rp.updated_at, 'localtime') as date, s.id, s.title, s.thumbnail_path, s.library_id
 			FROM reading_progress rp
 			JOIN series s ON rp.series_id = s.id
 			LEFT JOIN chapter_completions cc ON rp.user_id = cc.user_id AND rp.chapter_id = cc.chapter_id
 			WHERE rp.user_id = ? AND rp.updated_at >= datetime('now', ?)
 			  AND cc.id IS NULL
 		)
+		WHERE ? OR library_id IN (SELECT library_id FROM user_libraries WHERE user_id = ?)
 		GROUP BY date, id
 		ORDER BY date ASC
-	`, userID, fmt.Sprintf("-%d days", days), userID, fmt.Sprintf("-%d days", days))
+	`, userID, fmt.Sprintf("-%d days", days), userID, fmt.Sprintf("-%d days", days), isMaster, userID)
 
 	if err != nil {
 		return activities, nil // 활동량 정보라도 반환
@@ -763,17 +782,19 @@ func (r *ReadingProgressRepository) GetHourlyActivity(db database.Queryer, userI
 }
 
 // GetTopSeries 가장 많이 읽은 시리즈 (읽은 시간 기준)
-func (r *ReadingProgressRepository) GetTopSeries(db database.Queryer, userID string, limit int) ([]model.Series, error) {
+// isMaster가 아니면 접근할 수 있는 라이브러리의 시리즈만 돌려준다.
+func (r *ReadingProgressRepository) GetTopSeries(db database.Queryer, userID string, limit int, isMaster bool) ([]model.Series, error) {
 	db = database.GetQueryer(db)
 	rows, err := db.Query(`
 		SELECT s.id, s.title, SUM(rp.read_time_seconds) as total_read_time
 		FROM reading_progress rp
 		JOIN series s ON rp.series_id = s.id
 		WHERE rp.user_id = ?
+		  AND (? OR s.library_id IN (SELECT library_id FROM user_libraries WHERE user_id = ?))
 		GROUP BY s.id
 		ORDER BY total_read_time DESC
 		LIMIT ?
-	`, userID, limit)
+	`, userID, isMaster, userID, limit)
 
 	if err != nil {
 		return nil, err
@@ -813,7 +834,26 @@ type RecentEnrichedProgress struct {
 }
 
 // FindRecentEnrichedByUser 최근 읽기 진행도 조회 (경로 정보 포함)
-func (r *ReadingProgressRepository) FindRecentEnrichedByUser(db database.Queryer, userID string, limit int) ([]RecentEnrichedProgress, error) {
+// isMaster가 아니면 접근할 수 없는 라이브러리의 기록을 뺀다.
+func (r *ReadingProgressRepository) FindRecentEnrichedByUser(db database.Queryer, userID string, limit int, isMaster bool) ([]RecentEnrichedProgress, error) {
+	// 읽는 중인 기록마다 접근 권한을 확인하면 기록이 많을 때 느리다. 확인하지 않고 최근 기록을 고른 뒤,
+	// 뺄 기록이 섞여 있을 때만 모두 확인하며 다시 고른다. 읽지 못한 기록도 뺄 기록일 수 있으므로 오류가 나도 다시 고른다.
+	results, hidden, err := r.findRecentEnriched(db, userID, limit, isMaster, false)
+	if err != nil || hidden {
+		results, _, err = r.findRecentEnriched(db, userID, limit, isMaster, true)
+	}
+	return results, err
+}
+
+// findRecentEnriched 읽는 중인 기록 중 최근 limit개를 고른 뒤 그 기록의 시리즈, 볼륨, 챕터를 읽는다.
+// onlyVisible이면 접근할 수 있는 기록 중에서 고른다. 아니면 고른 기록에 접근할 수 없는 것이 있을 때 hidden만 돌려준다.
+func (r *ReadingProgressRepository) findRecentEnriched(db database.Queryer, userID string, limit int, isMaster, onlyVisible bool) (results []RecentEnrichedProgress, hidden bool, err error) {
+	joins, condition := "", ""
+	if onlyVisible {
+		joins = `LEFT JOIN chapters c ON rp.chapter_id = c.id
+			LEFT JOIN volumes v ON rp.volume_id = v.id`
+		condition = `AND ` + visibleProgressCondition
+	}
 	db = database.GetQueryer(db)
 	rows, err := db.Query(
 		`SELECT 
@@ -824,27 +864,33 @@ func (r *ReadingProgressRepository) FindRecentEnrichedByUser(db database.Queryer
 			s.title as series_title, v.title as volume_title, c.title as chapter_title,
 			s.thumbnail_path as series_thumbnail, v.thumbnail_path as volume_thumbnail,
 			s.path as series_path, v.path as volume_path, c.path as chapter_path,
-			l.library_type as library_type, v.has_audio as has_audio
+			l.library_type as library_type, v.has_audio as has_audio,
+			`+visibleProgressCondition+` as visible
 		 FROM reading_progress rp
 		 LEFT JOIN chapters c ON rp.chapter_id = c.id
 		 LEFT JOIN volumes v ON rp.volume_id = v.id
 		 LEFT JOIN series s ON rp.series_id = s.id
 		 LEFT JOIN libraries l ON s.library_id = l.id
-		 LEFT JOIN volume_completions vc 
-		   ON vc.user_id = rp.user_id 
-		   AND vc.volume_id = COALESCE(rp.volume_id, c.volume_id)
-		 WHERE rp.user_id = ? 
-		   AND vc.id IS NULL
-		   AND rp.progress_percent < 100
-		 ORDER BY rp.updated_at DESC LIMIT ?`,
-		userID, limit,
+		 WHERE rp.rowid IN (
+			SELECT rp.rowid FROM reading_progress rp
+			`+joins+`
+			WHERE rp.user_id = ?1 AND rp.progress_percent < 100
+			  AND NOT EXISTS (
+				SELECT 1 FROM volume_completions vc
+				WHERE vc.user_id = rp.user_id
+				  AND vc.volume_id = COALESCE(rp.volume_id, (SELECT volume_id FROM chapters WHERE id = rp.chapter_id))
+			  )
+			  `+condition+`
+			ORDER BY rp.updated_at DESC, rp.rowid LIMIT ?3
+		 )
+		 ORDER BY rp.updated_at DESC, rp.rowid`,
+		userID, isMaster, limit,
 	)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer func() { _ = rows.Close() }()
 
-	var results []RecentEnrichedProgress
 	for rows.Next() {
 		var p RecentEnrichedProgress
 		var volID, chapID, devID, devName, currentCFI sql.NullString
@@ -857,6 +903,7 @@ func (r *ReadingProgressRepository) FindRecentEnrichedByUser(db database.Queryer
 		var seriesThumbnail, volumeThumbnail sql.NullString
 		var libraryType sql.NullString
 		var hasAudio sql.NullBool
+		var visible bool
 
 		err := rows.Scan(
 			&p.ID, &p.UserID, &p.SeriesID, &volID, &chapID, &p.CurrentPage, &anchorPage, &offsetRatio,
@@ -864,10 +911,13 @@ func (r *ReadingProgressRepository) FindRecentEnrichedByUser(db database.Queryer
 			&seriesTitle, &volumeTitle, &chapterTitle,
 			&seriesThumbnail, &volumeThumbnail,
 			&seriesPath, &volumePath, &chapterPath,
-			&libraryType, &hasAudio,
+			&libraryType, &hasAudio, &visible,
 		)
 		if err != nil {
-			return nil, err
+			return nil, false, err
+		}
+		if !visible {
+			return nil, true, nil
 		}
 
 		if volID.Valid {
@@ -946,5 +996,5 @@ func (r *ReadingProgressRepository) FindRecentEnrichedByUser(db database.Queryer
 
 		results = append(results, p)
 	}
-	return results, nil
+	return results, false, rows.Err()
 }

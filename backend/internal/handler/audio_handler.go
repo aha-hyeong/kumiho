@@ -123,6 +123,6 @@ func (h *AudioHandler) GetAudioStream(c *fiber.Ctx) error {
 		c.Set("Content-Type", "audio/mpeg")
 	}
 
-	// 6. Fiber의 SendFile은 내부적으로 HTTP Range를 처리함
-	return c.SendFile(audioPath)
+	// 6. HTTP Range는 sendFile 안에서 Fiber의 SendFile이 처리함
+	return sendFile(c, audioPath)
 }
