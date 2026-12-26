@@ -2,6 +2,7 @@ package service
 
 import (
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/aha-hyeong/kumiho/backend/internal/config"
@@ -106,4 +107,68 @@ func TestRegisterRollsBackWhenSessionCreationFails(t *testing.T) {
 	if userCount != 0 {
 		t.Fatalf("UserRepository.Count() = %d, want 0", userCount)
 	}
+}
+
+func newLibraryPermissionService(t *testing.T) *AuthService {
+	t.Helper()
+	if err := database.Connect(filepath.Join(t.TempDir(), "kumiho.db")); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = database.Close(); database.DB = nil })
+	if _, err := database.DB.Exec(`INSERT INTO libraries(id,name) VALUES ('a','A'),('b','B'),('c','C')`); err != nil {
+		t.Fatal(err)
+	}
+	return NewAuthService(repository.NewUserRepository(), repository.NewSessionRepository(), &config.Config{JWTSecret: "test-secret"})
+}
+
+func wantAllowedLibraries(t *testing.T, svc *AuthService, userID string, want ...string) {
+	t.Helper()
+	got, err := svc.GetAllowedLibraryIDs(userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		t.Errorf("allowed libraries = %v, want %v", got, want)
+	}
+}
+
+// 방금 삭제된 라이브러리가 목록에 남아 있으면 저장이 실패한다. 이때 이전 권한이 사라지면 안 된다.
+func TestSetUserLibrariesKeepsOldListWhenSaveFails(t *testing.T) {
+	svc := newLibraryPermissionService(t)
+	user, err := svc.CreateUser("reader", "Reader", "password123", model.RoleUser, false, []string{"a", "b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantAllowedLibraries(t, svc, user.ID, "a", "b")
+
+	if err := svc.SetUserLibraries(user.ID, []string{"c", "deleted"}); err == nil {
+		t.Fatal("SetUserLibraries() accepted a library that does not exist")
+	}
+	wantAllowedLibraries(t, svc, user.ID, "a", "b")
+
+	if err := svc.SetUserLibraries(user.ID, []string{"b", "c"}); err != nil {
+		t.Fatal(err)
+	}
+	wantAllowedLibraries(t, svc, user.ID, "b", "c")
+
+	if err := svc.SetUserLibraries(user.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	wantAllowedLibraries(t, svc, user.ID)
+}
+
+func TestCreateUserLeavesNoUserWhenLibrariesFail(t *testing.T) {
+	svc := newLibraryPermissionService(t)
+	create := func(libraryIDs ...string) (*model.User, error) {
+		return svc.CreateUser("reader", "Reader", "password123", model.RoleUser, false, libraryIDs)
+	}
+	if user, err := create("a", "deleted"); err == nil {
+		t.Fatalf("CreateUser() = %+v with a library that does not exist, want an error", user)
+	}
+	user, err := create("a")
+	if err != nil {
+		t.Fatalf("CreateUser() after a failed attempt error = %v", err)
+	}
+	wantAllowedLibraries(t, svc, user.ID, "a")
 }

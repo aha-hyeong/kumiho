@@ -112,6 +112,18 @@ type ResumeCheckRequest struct {
 	CurrentPage int    `json:"current_page"`
 }
 
+// checkLibraryAccess 본문으로 받은 시리즈, 볼륨, 챕터가 모두 접근할 수 있는 라이브러리에 있는지 확인한다.
+// 경로의 ID는 라우트의 미들웨어가 확인하지만 본문에는 다른 라이브러리의 ID가 올 수 있다.
+func (h *ProgressHandler) checkLibraryAccess(c *fiber.Ctx, seriesID, volumeID, chapterID string) error {
+	if err := middleware.CheckLibraryAccess(c, h.authService, repository.LibraryResourceSeries, seriesID); err != nil {
+		return err
+	}
+	if err := middleware.CheckLibraryAccess(c, h.authService, repository.LibraryResourceVolume, volumeID); err != nil {
+		return err
+	}
+	return middleware.CheckLibraryAccess(c, h.authService, repository.LibraryResourceChapter, chapterID)
+}
+
 // GetProgress 시리즈별 읽기 진행도 조회
 // GET /api/v1/series/:seriesId/progress
 func (h *ProgressHandler) GetProgress(c *fiber.Ctx) error {
@@ -413,6 +425,9 @@ func (h *ProgressHandler) UpdateProgress(c *fiber.Ctx) error {
 			"error": "series not found",
 		})
 	}
+	if err := h.checkLibraryAccess(c, "", stringValue(req.VolumeID), stringValue(req.ChapterID)); err != nil {
+		return err
+	}
 
 	// VolumeID가 없거나, TXT 동적 페이지 수 동기화를 위해 ChapterID로 챕터 조회
 	var chapter *model.Chapter
@@ -674,6 +689,9 @@ func (h *ProgressHandler) UpdateProgressWSReplacement(c *fiber.Ctx) error {
 			"error": "current_page is negative",
 		})
 	}
+	if err := h.checkLibraryAccess(c, req.SeriesID, "", req.ChapterID); err != nil {
+		return err
+	}
 
 	// 챕터 정보를 조회하여 TotalPages, VolumeID를 채움
 	totalPages := 0
@@ -777,6 +795,9 @@ func (h *ProgressHandler) StartViewing(c *fiber.Ctx) error {
 	}
 	req.SeriesID = strings.TrimSpace(req.SeriesID)
 	req.ChapterID = strings.TrimSpace(req.ChapterID)
+	if err := h.checkLibraryAccess(c, req.SeriesID, "", req.ChapterID); err != nil {
+		return err
+	}
 	if err := h.validateViewerLeaseTarget(userID, req.SeriesID, req.ChapterID); err != nil {
 		var fiberErr *fiber.Error
 		if errors.As(err, &fiberErr) {
@@ -844,6 +865,9 @@ func (h *ProgressHandler) ResumeCheck(c *fiber.Ctx) error {
 	}
 	req.SeriesID = strings.TrimSpace(req.SeriesID)
 	req.ChapterID = strings.TrimSpace(req.ChapterID)
+	if err := h.checkLibraryAccess(c, req.SeriesID, "", req.ChapterID); err != nil {
+		return err
+	}
 	if err := h.validateViewerLeaseTarget(userID, req.SeriesID, req.ChapterID); err != nil {
 		var fiberErr *fiber.Error
 		if errors.As(err, &fiberErr) {
@@ -1002,7 +1026,8 @@ func isViewerLeaseForeignKeyError(err error) bool {
 func (h *ProgressHandler) GetAllProgress(c *fiber.Ctx) error {
 	userID := middleware.GetUserID(c)
 
-	progressList, err := h.progressRepo.FindByUser(nil, userID)
+	isMaster := middleware.GetUserRole(c) == model.RoleMaster
+	progressList, err := h.progressRepo.FindByUser(nil, userID, isMaster)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
 			"error": "failed to fetch progress",
@@ -1029,7 +1054,8 @@ func (h *ProgressHandler) GetRecentProgress(c *fiber.Ctx) error {
 		limit = maxRecentProgressLimit
 	}
 
-	progressList, err := h.progressRepo.FindRecentEnrichedByUser(nil, userID, limit)
+	isMaster := middleware.GetUserRole(c) == model.RoleMaster
+	progressList, err := h.progressRepo.FindRecentEnrichedByUser(nil, userID, limit, isMaster)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
 			"error": "failed to fetch progress",
@@ -1243,6 +1269,11 @@ func (h *ProgressHandler) SyncProgress(c *fiber.Ctx) error {
 	errors := []string{}
 
 	for _, item := range req.Items {
+		if err := h.checkLibraryAccess(c, item.SeriesID, stringValue(item.VolumeID), stringValue(item.ChapterID)); err != nil {
+			errors = append(errors, item.SeriesID+": "+err.Error())
+			continue
+		}
+
 		progress := &model.ReadingProgress{
 			UserID:          userID,
 			SeriesID:        item.SeriesID,
@@ -2035,8 +2066,12 @@ func (h *ProgressHandler) MarkSeriesComplete(c *fiber.Ctx) error {
 		    duration = (SELECT duration FROM chapters WHERE chapters.id = reading_progress.chapter_id),
 		    progress_percent = 100.0,
 		    updated_at = ?
-		WHERE user_id = ? AND series_id = ?
-	`, now, userID, seriesID)
+		WHERE user_id = ? AND series_id = ? AND chapter_id IN (
+			SELECT c.id FROM chapters c
+			JOIN volumes v ON c.volume_id = v.id
+			WHERE v.series_id = ?
+		)
+	`, now, userID, seriesID, seriesID)
 	if err != nil {
 		log.Printf("Failed to bulk update progress for series %s: %v", seriesID, err)
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{

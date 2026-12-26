@@ -193,7 +193,7 @@ func (h *SeriesHandler) ListByLibrary(c *fiber.Ctx) error {
 
 	if library.Type == "SYSTEM" {
 		// 시스템 라이브러리(좋아요)인 경우 북마크된 시리즈 조회
-		seriesList, err = h.seriesRepo.FindBookmarked(nil, userID)
+		seriesList, err = h.seriesRepo.FindBookmarked(nil, userID, role == model.RoleMaster)
 	} else {
 		// 일반 라이브러리
 		seriesList, err = h.seriesRepo.FindListByLibraryID(nil, libraryID, userID)
@@ -297,6 +297,13 @@ func (h *SeriesHandler) UpdateSeries(c *fiber.Ctx) error {
 		series.IsBookmarked = *req.IsBookmarked
 		h.assignSeriesDisplayTitle(series)
 		return c.JSON(series)
+	}
+
+	// 좋아요 외의 정보는 모든 사용자가 함께 보는 값이므로 MASTER만 바꿀 수 있다.
+	if middleware.GetUserRole(c) != model.RoleMaster {
+		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
+			"error": "access denied",
+		})
 	}
 
 	// 변경 사항 적용
@@ -1657,7 +1664,7 @@ func (h *SeriesHandler) ServeChapterBGM(c *fiber.Ctx) error {
 		c.Set("Content-Type", "audio/mp4")
 	}
 
-	return c.SendFile(bgmPath)
+	return sendFile(c, bgmPath)
 }
 
 // ServeVolumeBGM 볼륨 BGM 스트리밍
@@ -1699,7 +1706,7 @@ func (h *SeriesHandler) ServeVolumeBGM(c *fiber.Ctx) error {
 		c.Set("Content-Type", "audio/mp4")
 	}
 
-	return c.SendFile(bgmPath)
+	return sendFile(c, bgmPath)
 }
 
 // findBGMFile 볼륨 경로를 기반으로 BGM 파일 찾기
@@ -1965,7 +1972,8 @@ func (h *SeriesHandler) BatchGetExtensions(c *fiber.Ctx) error {
 		})
 	}
 
-	extensions, err := h.seriesRepo.GetExtensionsByIDs(nil, req.SeriesIDs)
+	isMaster := middleware.GetUserRole(c) == model.RoleMaster
+	extensions, err := h.seriesRepo.GetExtensionsByIDs(nil, req.SeriesIDs, middleware.GetUserID(c), isMaster)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
 			"error": "failed to fetch extensions",

@@ -3,7 +3,6 @@ package handler
 import (
 	"archive/zip"
 	"bufio"
-	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -38,7 +37,8 @@ func NewDownloadHandler(authService *service.AuthService, seriesRepo *repository
 	}
 }
 
-// checkPermission 다운로드 권한 확인
+// checkPermission 다운로드 권한 확인. 거부할 때는 응답을 직접 쓰지 않고 *fiber.Error를 반환한다.
+// c.JSON()은 성공하면 nil을 반환하므로, 그 값을 돌려주면 호출한 쪽이 허용으로 보고 파일을 보낸다.
 func (h *DownloadHandler) checkPermission(c *fiber.Ctx) error {
 	userID := middleware.GetUserID(c)
 	log.Printf("Checking download permissions for userID: %s", userID)
@@ -46,38 +46,31 @@ func (h *DownloadHandler) checkPermission(c *fiber.Ctx) error {
 	user, err := h.authService.GetUserByID(userID)
 	if err != nil {
 		log.Printf("Failed to get user by ID: %v", err)
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to check permission"})
+		return fiber.NewError(fiber.StatusInternalServerError, "failed to check permission")
 	}
 	if user == nil {
 		log.Printf("User not found: %s", userID)
-		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": "user not found"})
+		return fiber.NewError(fiber.StatusUnauthorized, "user not found")
 	}
 
 	if user.Role != model.RoleMaster && !user.CanDownload {
 		log.Printf("User %s denied download (Role: %s, CanDownload: %v)", userID, user.Role, user.CanDownload)
-		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "download permission required"})
+		return fiber.NewError(fiber.StatusForbidden, "download permission required")
 	}
 	return nil
 }
 
 // streamDirectoryAsZip 디렉토리를 Zip으로 스트리밍 (공통 함수)
-func (h *DownloadHandler) streamDirectoryAsZip(ctx context.Context, w *bufio.Writer, targetPath string, baseRoot string) error {
+// SetBodyStreamWriter 콜백은 별도 고루틴에서 돌아, 핸들러가 끝나고 Fiber가 c를 반납한 뒤에 실행될 수 있다.
+// 그때 c를 쓰면 recover 미들웨어가 잡지 못하는 패닉으로 서버가 종료되므로, 콜백과 이 함수에서는 c를 쓰지 않는다.
+func (h *DownloadHandler) streamDirectoryAsZip(w *bufio.Writer, targetPath string, baseRoot string) error {
 	safeBasePath, err := resolvePathWithinBase(targetPath, baseRoot)
 	if err != nil {
 		return err
 	}
 
 	zipWriter := zip.NewWriter(w)
-	defer func() { _ = zipWriter.Close() }()
-
-	return filepath.Walk(safeBasePath, func(path string, info os.FileInfo, err error) error {
-		// Context 취소 확인 (타임아웃/연결종료)
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		default:
-		}
-
+	err = filepath.Walk(safeBasePath, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			log.Printf("Walk error at %s: %v", path, err)
 			return nil // 에러 발생 시 건너뜀
@@ -90,48 +83,68 @@ func (h *DownloadHandler) streamDirectoryAsZip(ctx context.Context, w *bufio.Wri
 			return nil
 		}
 
-		// 썸네일 등 숨김 파일 제외 (선택 사항)
-		if strings.HasPrefix(info.Name(), ".") {
-			return nil
-		}
-
 		// 상대 경로 계산
 		relPath, err := filepath.Rel(safeBasePath, path)
 		if err != nil {
 			log.Printf("Failed to get relative path for %s: %v", path, err)
 			return nil
 		}
+		// 대상이 파일 하나면(단일 파일 시리즈) 상대 경로가 "."이 되므로 라이브러리에 있는 파일명을 쓴다.
+		// path는 링크를 푼 경로라서 info.Name()은 다른 이름일 수 있다.
+		if relPath == "." {
+			relPath = filepath.Base(baseRoot)
+		}
+
+		// 썸네일 등 숨김 파일 제외 (선택 사항)
+		if strings.HasPrefix(filepath.Base(relPath), ".") {
+			return nil
+		}
 
 		// ZIP 내부 경로는 항상 슬래시(/) 사용 (Windows 호환성)
 		relPath = filepath.ToSlash(relPath)
 
-		// Zip 엔트리 생성
-		zipFile, err := zipWriter.Create(relPath)
-		if err != nil {
-			log.Printf("Failed to create zip entry for %s: %v", relPath, err)
-			return nil
-		}
-
-		// 파일 내용 복사
+		// 열 수 없는 파일은 건너뛴다. ZIP에 빈 항목이 남지 않도록 항목을 만들기 전에 연다.
 		fsFile, err := os.Open(path)
 		if err != nil {
 			log.Printf("Failed to open file %s: %v", path, err)
 			return nil
 		}
-		// NOTE: 루프 내 defer 사용 시 리소스 누수 위험이 있어 명시적으로 Close 호출
-		// defer fsFile.Close()
+		// 이 콜백은 파일마다 끝나므로 defer로 닫아도 열린 파일이 쌓이지 않는다
+		defer func() { _ = fsFile.Close() }()
 
-		if _, err := io.Copy(zipFile, fsFile); err != nil {
-			_ = fsFile.Close() // 에러 시 즉시 닫기
-			log.Printf("Failed to copy content to zip for %s: %v", relPath, err)
-			return nil
+		// Zip 엔트리 생성
+		zipFile, err := zipWriter.Create(relPath)
+		if err != nil {
+			return fmt.Errorf("create zip entry for %s: %w", relPath, err)
 		}
-		_ = fsFile.Close() // 복사 완료 후 닫기
 
-		// 주기적으로 Flush하여 타임아웃 방지
-		_ = w.Flush()
-		return nil
+		// 파일 내용 복사
+		if _, err := io.Copy(zipFile, fsFile); err != nil {
+			return fmt.Errorf("copy %s to zip: %w", relPath, err)
+		}
+
+		// 주기적으로 Flush하여 타임아웃 방지. 연결이 끊겼으면 남은 파일을 읽지 않고 중단
+		return w.Flush()
 	})
+	if err != nil {
+		// 여기서 zipWriter.Close()로 파일 목록을 쓰면, 일부만 담긴 ZIP이 정상으로 열린다.
+		return err
+	}
+	return zipWriter.Close()
+}
+
+// sendDirectoryAsZip 디렉토리를 Zip으로 응답한다.
+func (h *DownloadHandler) sendDirectoryAsZip(c *fiber.Ctx, targetPath string, baseRoot string) error {
+	// 웹은 다운로드 전에 HEAD로 받을 수 있는지 확인한다. 본문이 없는 응답이므로 Zip을 만들지 않는다.
+	if c.Method() == fiber.MethodHead {
+		return nil
+	}
+	c.Context().SetBodyStreamWriter(func(w *bufio.Writer) {
+		if err := h.streamDirectoryAsZip(w, targetPath, baseRoot); err != nil {
+			log.Printf("Failed to stream directory %s as zip: %v", targetPath, err)
+		}
+	})
+	return nil
 }
 
 // DownloadSeries 시리즈 전체 다운로드 (Zip 스트리밍)
@@ -192,13 +205,7 @@ func (h *DownloadHandler) DownloadSeries(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "series file/directory not found"})
 	}
 
-	c.Context().SetBodyStreamWriter(func(w *bufio.Writer) {
-		if err := h.streamDirectoryAsZip(c.Context(), w, resolvedSeriesDir, series.Path); err != nil {
-			log.Printf("Failed to stream series directory as zip: %v", err)
-		}
-	})
-
-	return nil
+	return h.sendDirectoryAsZip(c, resolvedSeriesDir, series.Path)
 }
 
 // DownloadChapter 챕터 다운로드 (폴더면 Zip 스트리밍)
@@ -281,7 +288,7 @@ func (h *DownloadHandler) DownloadChapter(c *fiber.Ctx) error {
 
 		c.Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"; filename*=UTF-8''%s", filename, encodedFilename))
 		c.Set("X-Content-Type-Options", "nosniff")
-		return c.SendFile(resolvedChapterPath)
+		return sendFile(c, resolvedChapterPath)
 	}
 
 	filename := fmt.Sprintf("%s.zip", safeTitle)
@@ -291,13 +298,7 @@ func (h *DownloadHandler) DownloadChapter(c *fiber.Ctx) error {
 	c.Set("Content-Type", "application/zip")
 	c.Set("X-Content-Type-Options", "nosniff")
 
-	c.Context().SetBodyStreamWriter(func(w *bufio.Writer) {
-		if err := h.streamDirectoryAsZip(c.Context(), w, resolvedChapterPath, series.Path); err != nil {
-			log.Printf("Failed to stream chapter directory as zip: %v", err)
-		}
-	})
-
-	return nil
+	return h.sendDirectoryAsZip(c, resolvedChapterPath, series.Path)
 }
 
 func (h *DownloadHandler) DownloadVolume(c *fiber.Ctx) error {
@@ -370,7 +371,7 @@ func (h *DownloadHandler) DownloadVolume(c *fiber.Ctx) error {
 
 		c.Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"; filename*=UTF-8''%s", filename, encodedFilename))
 		c.Set("X-Content-Type-Options", "nosniff")
-		return c.SendFile(resolvedVolumePath)
+		return sendFile(c, resolvedVolumePath)
 	}
 
 	// 디렉토리인 경우 Zip 스트리밍
@@ -381,13 +382,7 @@ func (h *DownloadHandler) DownloadVolume(c *fiber.Ctx) error {
 	c.Set("Content-Type", "application/zip")
 	c.Set("X-Content-Type-Options", "nosniff")
 
-	c.Context().SetBodyStreamWriter(func(w *bufio.Writer) {
-		if err := h.streamDirectoryAsZip(c.Context(), w, resolvedVolumePath, series.Path); err != nil {
-			log.Printf("Failed to stream volume directory as zip: %v", err)
-		}
-	})
-
-	return nil
+	return h.sendDirectoryAsZip(c, resolvedVolumePath, series.Path)
 }
 
 func sanitizeFilename(name string) string {
