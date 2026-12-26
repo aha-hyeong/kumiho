@@ -35,6 +35,28 @@ func TestImageRoutesSecurityHeaders(t *testing.T) {
 		t.Fatal(err)
 	}
 	execCoverSQL(t, `INSERT INTO libraries(id,name,type) VALUES ('lib','Books','LOCAL')`)
+	check := func(route, contentType, policy string, data []byte) {
+		t.Run(route, func(t *testing.T) {
+			response, err := app.Test(httptest.NewRequest("GET", "/api/v1/"+route, nil), 3000)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer response.Body.Close()
+			body, err := io.ReadAll(response.Body)
+			if err != nil || response.StatusCode != 200 || (data != nil && !bytes.Equal(body, data)) {
+				t.Fatalf("got status %d with body %q, want %q (read error %v)", response.StatusCode, body, data, err)
+			}
+			for name, want := range map[string]string{
+				"Content-Type":            contentType,
+				"X-Content-Type-Options":  "nosniff",
+				"Content-Security-Policy": policy,
+			} {
+				if got := response.Header.Get(name); got != want {
+					t.Errorf("%s = %q, want %q", name, got, want)
+				}
+			}
+		})
+	}
 	for _, tt := range []struct {
 		id, contentType, policy string
 		data                    []byte
@@ -63,26 +85,15 @@ func TestImageRoutesSecurityHeaders(t *testing.T) {
 			"pages/" + tt.id + "/image",
 			"chapters/" + tt.id + "/pages/1/image",
 		} {
-			t.Run(route, func(t *testing.T) {
-				response, err := app.Test(httptest.NewRequest("GET", "/api/v1/"+route, nil), 3000)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer response.Body.Close()
-				body, err := io.ReadAll(response.Body)
-				if err != nil || response.StatusCode != 200 || !bytes.Equal(body, tt.data) {
-					t.Fatalf("got status %d with body %q, want %q (read error %v)", response.StatusCode, body, tt.data, err)
-				}
-				for name, want := range map[string]string{
-					"Content-Type":            tt.contentType,
-					"X-Content-Type-Options":  "nosniff",
-					"Content-Security-Policy": tt.policy,
-				} {
-					if got := response.Header.Get(name); got != want {
-						t.Errorf("%s = %q, want %q", name, got, want)
-					}
-				}
-			})
+			check(route, tt.contentType, tt.policy, tt.data)
 		}
 	}
+
+	// PDF 페이지는 서버가 JPEG로 그려서 보내므로 내용은 비교하지 않는다.
+	pdf, err := filepath.Abs(filepath.Join("testdata", "red-cover.pdf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	execCoverSQL(t, `INSERT INTO chapters(id,volume_id,title,path,chapter_number) VALUES ('pdf','jpg','pdf',?,2)`, pdf)
+	check("chapters/pdf/pages/1/image", "image/jpeg", "", nil)
 }

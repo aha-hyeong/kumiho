@@ -1155,7 +1155,7 @@ func (h *ImageHandler) PageImageByNumber(c *fiber.Ctx) error {
 			})
 		}
 
-		c.Set("Content-Type", "image/jpeg")
+		setImageContentType(c, "image/jpeg")
 		c.Set("Cache-Control", "public, max-age=31536000")
 		return c.Send(imageData)
 	}
