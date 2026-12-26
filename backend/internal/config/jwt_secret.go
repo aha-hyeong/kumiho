@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 )
 
@@ -26,19 +25,23 @@ var publishedJWTSecrets = []string{
 	"change-this-to-a-long-random-secret", // 이전 .env.example
 }
 
-// 설정 파일에 적힌 모양 그대로 들어온 값에서 따옴표와 뒤에 붙은 주석을 뺀 부분이 그룹에 잡힌다.
-// 따옴표 안의 #는 값의 일부이고, 따옴표 없이 "# "로 시작하면 주석만 있는 빈 값으로 본다.
-var configValue = regexp.MustCompile(`(?s)^(?:"([^"]*)"|'([^']*)'|(.*?))(?:(?:^#\s|\s+#).*)?$`)
+// 설정 파일에 따라 따옴표와 뒤에 붙인 주석까지 값으로 들어온다. 아래 모양만 빈 값이나 예시값으로 보고,
+// 나머지는 모두 직접 정한 값으로 둔다. 따옴표 안의 #는 값의 일부다.
+var (
+	emptyValue = regexp.MustCompile(`^(""|'')?(\s+#.*)?$|^#(\s.*)?$`)
+	// 앞 따옴표만 남은 예시값은 Compose 목록에 "예시값 # 주석"처럼 적었을 때 YAML이 주석부터 잘라 내서 생긴다.
+	exampleValue = regexp.MustCompile(strings.ReplaceAll(`^(X|"X"|'X')(\s+#.*)?$|^["']X$`,
+		"X", "("+strings.Join(publishedJWTSecrets, "|")+")"))
+)
 
 var errNoJWTSecret = errors.New("no usable key")
 
 // loadJWTSecret은 로그인 토큰에 서명할 키를 정한다. 직접 정한 값은 그대로 쓰고,
 // 값이 없거나 공개된 예시값이면 데이터 폴더에 저장한 무작위 키를 쓴다.
 func loadJWTSecret(value, dataDir string) (string, error) {
-	plain := strings.Join(configValue.FindStringSubmatch(strings.TrimSpace(value))[1:], "")
-	// Compose 목록에 "예시값 # 주석"처럼 적으면 YAML이 주석부터 잘라 내 앞 따옴표만 남는다.
-	published := slices.Contains(publishedJWTSecrets, strings.Trim(plain, `"'`))
-	if plain != "" && !published {
+	trimmed := strings.TrimSpace(value)
+	published := exampleValue.MatchString(trimmed)
+	if !published && !emptyValue.MatchString(trimmed) {
 		return value, nil
 	}
 
