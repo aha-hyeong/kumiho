@@ -64,6 +64,8 @@ func execCoverSQL(t *testing.T, query string, args ...any) {
 // The writer lock is process-wide, and a request that finds it taken drops its own
 // write. The query hook fires before the unlock, so a finished query does not mean
 // that the next write will run. Only the end of the goroutine does.
+// The goroutine is recognized by the function that starts it, FindCoverPage. If that
+// changes, change the name here too.
 func waitForCoverPageFills(t *testing.T) {
 	t.Helper()
 	stacks := make([]byte, 1<<20)
@@ -251,7 +253,7 @@ func TestCoverPageFillSkipsBusyWriter(t *testing.T) {
 	select {
 	case err := <-fills:
 		t.Fatalf("second series scheduled a fill while the writer was busy: %v", err)
-	default:
+	case <-time.After(100 * time.Millisecond):
 	}
 	var page sql.NullString
 	if err := database.DB.QueryRow("SELECT cover_page_id FROM series WHERE id='b'").Scan(&page); err != nil || page.Valid {
