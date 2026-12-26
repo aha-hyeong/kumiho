@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/google/uuid"
 	"golang.org/x/crypto/bcrypt"
 	"golang.org/x/sync/singleflight"
 
@@ -167,6 +168,16 @@ func (s *AuthService) Login(req *LoginRequest, ctx *LoginContext) (*TokenRespons
 	tokens, err := s.generateTokensWithSession(tx, user, ctx)
 	if err != nil {
 		return nil, err
+	}
+
+	// 위에서 확인한 비밀번호가 그사이 바뀌었으면 거부한다. 바꾼 쪽은 이 세션을 보지 못해 지우지 못한다.
+	// 세션을 저장한 뒤에는 이 트랜잭션이 끝날 때까지 다른 요청이 비밀번호를 바꿀 수 없다.
+	current, err := s.userRepo.FindByID(tx, user.ID)
+	if err != nil {
+		return nil, err
+	}
+	if current == nil || current.PasswordHash != user.PasswordHash {
+		return nil, ErrInvalidCredentials
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -361,6 +372,7 @@ func (s *AuthService) generateTokens(user *model.User, sessionID string) (*Token
 		"type": "refresh",
 		"exp":  refreshExp.Unix(),
 		"iat":  now.Unix(),
+		"jti":  uuid.New().String(), // 같은 초에 만들어도 토큰마다 해시가 다르다
 	}
 	if sessionID != "" {
 		refreshClaims["sid"] = sessionID

@@ -117,12 +117,16 @@ func TestRefreshClearsCookiesOnlyWhenSignInEnded(t *testing.T) {
 		prepare string              // 갱신하기 전에 데이터베이스에 할 일
 		change  func(jwt.MapClaims) // 로그인할 때 받은 토큰과 다른 점
 		status  int
+		code    string
 		cleared bool
 	}{
-		{"session was signed out", `DELETE FROM sessions`, asIssued, http.StatusUnauthorized, true},
-		{"token without a session ID", ``, func(claims jwt.MapClaims) { delete(claims, "sid") }, http.StatusUnauthorized, true},
-		{"another tab renewed first", ``, func(claims jwt.MapClaims) { claims["iat"] = time.Now().Add(-time.Hour).Unix() }, http.StatusUnauthorized, false},
-		{"database failure", `ALTER TABLE sessions RENAME TO unreadable`, asIssued, http.StatusInternalServerError, false},
+		{"session was signed out", `DELETE FROM sessions`, asIssued, http.StatusUnauthorized, "", true},
+		{"user was deleted", `DELETE FROM users`, asIssued, http.StatusUnauthorized, "", true},
+		{"expired token", ``, func(claims jwt.MapClaims) { claims["exp"] = time.Now().Add(-time.Minute).Unix() }, http.StatusUnauthorized, "", true},
+		{"token without a session ID", ``, func(claims jwt.MapClaims) { delete(claims, "sid") }, http.StatusUnauthorized, "", true},
+		{"another tab renewed first", ``, func(claims jwt.MapClaims) { claims["jti"] = "older" }, http.StatusUnauthorized, "REFRESH_TOKEN_REPLACED", false},
+		{"session cannot be read", `ALTER TABLE sessions RENAME TO unreadable`, asIssued, http.StatusInternalServerError, "", false},
+		{"session cannot be saved", `CREATE TRIGGER broken BEFORE UPDATE ON sessions BEGIN SELECT RAISE(ABORT, 'broken'); END`, asIssued, http.StatusInternalServerError, "", false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			server := newAuthTestServer(t)
@@ -141,8 +145,12 @@ func TestRefreshClearsCookiesOnlyWhenSignInEnded(t *testing.T) {
 			}
 
 			res := server.refresh(token)
-			if res.StatusCode != tt.status {
-				t.Errorf("status = %d, want %d", res.StatusCode, tt.status)
+			var answer struct{ Code string }
+			if err := json.NewDecoder(res.Body).Decode(&answer); err != nil {
+				t.Fatal(err)
+			}
+			if res.StatusCode != tt.status || answer.Code != tt.code {
+				t.Errorf("status = %d, code = %q, want %d, %q", res.StatusCode, answer.Code, tt.status, tt.code)
 			}
 			cleared := map[string]bool{}
 			for _, cookie := range res.Cookies() {
@@ -158,18 +166,20 @@ func TestRefreshClearsCookiesOnlyWhenSignInEnded(t *testing.T) {
 func TestPasswordChangeEndsOtherSessions(t *testing.T) {
 	all := []string{"admin 1", "admin 2", "reader 1", "reader 2"}
 	for _, tt := range []struct {
-		name   string
-		signer string // 요청을 보낸 세션
-		path   string
-		body   string
-		status int
-		want   []string // 남아야 하는 세션
+		name    string
+		prepare string // 요청하기 전에 데이터베이스에 할 일
+		signer  string // 요청을 보낸 세션
+		path    string
+		body    string
+		status  int
+		want    []string // 남아야 하는 세션
 	}{
-		{"own password", "reader 1", "/auth/me/password", `{"old_password":"password123","new_password":"changed-password"}`, 200, []string{"admin 1", "admin 2", "reader 1"}},
-		{"own password with a wrong old password", "reader 1", "/auth/me/password", `{"old_password":"wrong","new_password":"changed-password"}`, 401, all},
-		{"another user's password", "admin 1", "/users/reader", `{"nickname":"reader","role":"USER","password":"changed-password"}`, 200, []string{"admin 1", "admin 2"}},
-		{"own password in user management", "admin 1", "/users/admin", `{"nickname":"admin","role":"MASTER","password":"changed-password"}`, 200, []string{"admin 1", "reader 1", "reader 2"}},
-		{"another user's nickname only", "admin 1", "/users/reader", `{"nickname":"renamed","role":"USER"}`, 200, all},
+		{"own password", ``, "reader 1", "/auth/me/password", `{"old_password":"password123","new_password":"changed-password"}`, 200, []string{"admin 1", "admin 2", "reader 1"}},
+		{"own password with a wrong old password", ``, "reader 1", "/auth/me/password", `{"old_password":"wrong","new_password":"changed-password"}`, 401, all},
+		{"another user's password", ``, "admin 1", "/users/reader", `{"nickname":"reader","role":"USER","password":"changed-password"}`, 200, []string{"admin 1", "admin 2"}},
+		{"own password in user management", ``, "admin 1", "/users/admin", `{"nickname":"admin","role":"MASTER","password":"changed-password"}`, 200, []string{"admin 1", "reader 1", "reader 2"}},
+		{"another user's nickname only", ``, "admin 1", "/users/reader", `{"nickname":"renamed","role":"USER"}`, 200, all},
+		{"sessions cannot be deleted", `CREATE TRIGGER broken BEFORE DELETE ON sessions BEGIN SELECT RAISE(ABORT, 'broken'); END`, "reader 1", "/auth/me/password", `{"old_password":"password123","new_password":"changed-password"}`, 500, all},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			server := newAuthTestServer(t)
@@ -192,6 +202,9 @@ func TestPasswordChangeEndsOtherSessions(t *testing.T) {
 				<-streams[session].Message // 접속자 수 알림이 오면 등록이 끝난 것이다
 			}
 
+			if _, err := database.DB.Exec(tt.prepare); err != nil {
+				t.Fatal(err)
+			}
 			path := tt.path
 			for name, id := range server.users {
 				path = strings.Replace(path, "/users/"+name, "/users/"+id, 1)
@@ -214,6 +227,16 @@ func TestPasswordChangeEndsOtherSessions(t *testing.T) {
 				}
 				if res := server.refresh(tokens[session].RefreshToken); res.StatusCode != wantStatus {
 					t.Errorf("%s: refresh status = %d, want %d", session, res.StatusCode, wantStatus)
+				}
+			}
+			// 다른 세션이 끝난 사용자의 비밀번호만 바뀌어 있어야 한다.
+			for name := range server.users {
+				unchanged := slices.Contains(tt.want, name+" 1") && slices.Contains(tt.want, name+" 2")
+				for password, want := range map[string]bool{authTestPassword: unchanged, "changed-password": !unchanged} {
+					res := server.send(http.MethodPost, "/auth/login", "", `{"username":"`+name+`","password":"`+password+`"}`)
+					if accepted := res.StatusCode == http.StatusOK; accepted != want {
+						t.Errorf("%s: %q accepted = %v, want %v", name, password, accepted, want)
+					}
 				}
 			}
 		})

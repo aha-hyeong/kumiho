@@ -37,8 +37,12 @@ import type {
 const API_BASE_URL = import.meta.env.VITE_API_URL || "/api/v1";
 
 // 다른 탭이 먼저 갱신했을 때, 그 탭이 새 토큰을 저장하기를 기다리는 시간
-const OTHER_TAB_WAIT_MS = 1000;
+const OTHER_TAB_WAIT_MS = 5000;
 const OTHER_TAB_CHECK_INTERVAL_MS = 100;
+
+// 응답 없는 갱신 하나가 탭의 모든 요청을 붙잡지 않게 하는 한도.
+// 서버가 바꾼 토큰을 받기 전에 끊지 않도록, 서버가 DB를 기다리는 시간(30초)보다 길게 둔다.
+const REFRESH_TIMEOUT_MS = 40000;
 
 interface RefreshedTokens {
   accessToken: string;
@@ -71,23 +75,23 @@ async function refreshOrUseOtherTabToken(failedToken: string | null): Promise<Re
   try {
     return await requestNewTokens();
   } catch (error) {
-    if (getErrorStatus(error) !== 401) throw error;
-
-    // 다른 탭이 먼저 갱신해서 거부됐을 수 있다.
-    for (let waited = 0; waited < OTHER_TAB_WAIT_MS; waited += OTHER_TAB_CHECK_INTERVAL_MS) {
+    // 로그인은 살아 있고 다른 탭이 먼저 갱신했다면, 그 탭이 새 토큰을 받아 저장할 때까지 기다린다.
+    const waitMs = isTokenReplaced(error) ? OTHER_TAB_WAIT_MS : 0;
+    for (let waited = 0; ; waited += OTHER_TAB_CHECK_INTERVAL_MS) {
       const newerToken = findNewerToken(failedToken);
       if (newerToken) return { accessToken: newerToken };
+      if (waited >= waitMs) throw error;
       await new Promise((resolve) => setTimeout(resolve, OTHER_TAB_CHECK_INTERVAL_MS));
     }
-    throw error;
   }
 }
 
 async function requestNewTokens(): Promise<RefreshedTokens> {
+  const requestConfig = { withCredentials: true, timeout: REFRESH_TIMEOUT_MS };
   let response;
   try {
     // 1차: 쿠키 기반 refresh 시도
-    response = await axios.post(`${API_BASE_URL}/auth/refresh`, {}, { withCredentials: true });
+    response = await axios.post(`${API_BASE_URL}/auth/refresh`, {}, requestConfig);
   } catch (cookieError) {
     // 2차: 쿠키가 없거나 거부되면 localStorage의 refresh_token 폴백
     const storedRefreshToken = localStorage.getItem("refresh_token");
@@ -95,7 +99,7 @@ async function requestNewTokens(): Promise<RefreshedTokens> {
     response = await axios.post(
       `${API_BASE_URL}/auth/refresh`,
       { refresh_token: storedRefreshToken },
-      { withCredentials: true },
+      requestConfig,
     );
   }
 
@@ -112,15 +116,16 @@ async function requestNewTokens(): Promise<RefreshedTokens> {
   return { accessToken: access_token, refreshToken: refresh_token };
 }
 
-function getErrorStatus(error: unknown) {
-  return axios.isAxiosError(error) ? error.response?.status : undefined;
-}
-
 // 서버가 갱신을 거부했는지 확인한다(400: 보낸 토큰이 없음, 401: 쓸 수 없는 토큰).
 // 네트워크 오류와 5xx는 로그인이 끝났다는 뜻이 아니다.
 function isRefreshRefused(error: unknown) {
-  const status = getErrorStatus(error);
+  const status = axios.isAxiosError(error) ? error.response?.status : undefined;
   return status === 400 || status === 401;
+}
+
+// 로그인은 살아 있지만 보낸 토큰이 이미 새 토큰으로 바뀌어 거부됐는지 확인한다.
+function isTokenReplaced(error: unknown) {
+  return axios.isAxiosError(error) && error.response?.data?.code === "REFRESH_TOKEN_REPLACED";
 }
 
 export const api = axios.create({
@@ -161,8 +166,9 @@ api.interceptors.response.use(
     // 401 에러이고 재시도하지 않은 요청인 경우
     if (error.response?.status === 401 && !originalRequest._retry) {
       const failedToken = originalRequest.headers.Authorization?.replace("Bearer ", "") ?? null;
-      // 이미 저장된 새 토큰으로 다시 보내는 것이라면, 그 토큰도 만료됐을 때 한 번 갱신할 수 있게 둔다.
-      originalRequest._retry = !findNewerToken(failedToken);
+      // 이미 저장된 새 토큰으로 다시 보내는 것이라면, 그 토큰도 만료됐을 때 한 번 더 시도할 수 있게 둔다.
+      originalRequest._retry = originalRequest._usedStoredToken || !findNewerToken(failedToken);
+      originalRequest._usedStoredToken = true;
 
       try {
         const { accessToken } = await refreshAccessTokenForNonAxiosFlow(failedToken);

@@ -7,8 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/golang-jwt/jwt/v5"
-
 	"github.com/aha-hyeong/kumiho/backend/internal/config"
 	"github.com/aha-hyeong/kumiho/backend/internal/database"
 	"github.com/aha-hyeong/kumiho/backend/internal/repository"
@@ -39,25 +37,6 @@ func letTimePass(t *testing.T, d time.Duration) {
 	if _, err := database.DB.Exec(`UPDATE sessions SET expires_at = datetime(expires_at, ?)`, fmt.Sprintf("-%d seconds", int(d.Seconds()))); err != nil {
 		t.Fatal(err)
 	}
-}
-
-// issueOlderRefreshToken 세션의 refresh 토큰을 한 시간 전에 받은 것으로 바꾼다.
-// 같은 초에 만든 토큰은 내용이 같아서, 바뀌기 전과 후의 토큰을 구분하려면 필요하다.
-func issueOlderRefreshToken(t *testing.T, auth *AuthService, tokens *TokenResponse) string {
-	t.Helper()
-	claims, err := auth.ValidateToken(tokens.RefreshToken)
-	if err != nil {
-		t.Fatal(err)
-	}
-	claims["iat"] = time.Now().Add(-time.Hour).Unix()
-	older, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte("test-secret"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := database.DB.Exec(`UPDATE sessions SET refresh_token_hash = ?`, repository.HashToken(older)); err != nil {
-		t.Fatal(err)
-	}
-	return older
 }
 
 func TestSignInLastsFor14DaysAfterLastRefresh(t *testing.T) {
@@ -144,30 +123,46 @@ func TestRefreshExtendsSessionStoredByOlderVersion(t *testing.T) {
 	}
 }
 
+// startWhileSaving statement를 저장하는 동안 run을 시작하고, run이 이전 값을 읽을 시간을 준 뒤 저장을 마친다.
+func startWhileSaving(t *testing.T, statement string, run func()) {
+	t.Helper()
+	tx, err := database.DB.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(statement); err != nil {
+		t.Fatal(err)
+	}
+	run()
+	time.Sleep(200 * time.Millisecond)
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestConcurrentRefreshesOfOneTokenHaveOneWinner(t *testing.T) {
 	auth, tokens := newSignedInService(t)
-	older := issueOlderRefreshToken(t, auth, tokens)
 
 	const requests = 16
 	winners := make(chan *TokenResponse, requests)
-	start := make(chan struct{})
 	var wg sync.WaitGroup
-	for range requests {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			<-start
-			renewed, err := auth.RefreshToken(older)
-			switch err {
-			case nil:
-				winners <- renewed
-			case ErrRefreshTokenReplaced:
-			default:
-				t.Errorf("RefreshToken() error = %v", err)
-			}
-		}()
-	}
-	close(start)
+	// 다른 저장이 끝나기를 기다리게 해서, 모든 요청이 같은 토큰을 확인한 뒤에 세션을 바꾸게 한다.
+	startWhileSaving(t, `UPDATE users SET nickname = nickname`, func() {
+		for range requests {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				renewed, err := auth.RefreshToken(tokens.RefreshToken)
+				switch err {
+				case nil:
+					winners <- renewed
+				case ErrRefreshTokenReplaced:
+				default:
+					t.Errorf("RefreshToken() error = %v", err)
+				}
+			}()
+		}
+	})
 	wg.Wait()
 
 	if len(winners) != 1 {
@@ -176,5 +171,24 @@ func TestConcurrentRefreshesOfOneTokenHaveOneWinner(t *testing.T) {
 	// 성공했다고 답한 토큰은 다음 갱신에도 쓸 수 있어야 한다.
 	if _, err := auth.RefreshToken((<-winners).RefreshToken); err != nil {
 		t.Fatalf("winner's token was replaced by another request: %v", err)
+	}
+}
+
+// 비밀번호를 바꾸면 다른 로그인이 모두 끝나야 하므로, 그때 진행 중이던 로그인도 이전 비밀번호로는 성공하면 안 된다.
+func TestLoginFailsWhenPasswordChangesMeanwhile(t *testing.T) {
+	auth, _ := newSignedInService(t)
+	result := make(chan error, 1)
+	startWhileSaving(t, `UPDATE users SET password_hash = 'changed'`, func() {
+		go func() {
+			_, err := auth.Login(&LoginRequest{Username: "admin", Password: "password123"}, &LoginContext{UserAgent: "test", IPAddress: "127.0.0.1"})
+			result <- err
+		}()
+	})
+	if err := <-result; err != ErrInvalidCredentials {
+		t.Errorf("Login() error = %v, want %v", err, ErrInvalidCredentials)
+	}
+	var sessions int
+	if err := database.DB.QueryRow(`SELECT COUNT(*) FROM sessions`).Scan(&sessions); err != nil || sessions != 1 {
+		t.Errorf("sessions = %d, err = %v, want only the one from before", sessions, err)
 	}
 }

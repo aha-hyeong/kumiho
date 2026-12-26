@@ -11,7 +11,8 @@ let server: {
   refreshToken: string;
   cookie: string;
   refreshRequests: number;
-  failure: number | "network" | null; // 갱신 요청이 받는 오류
+  ended: boolean; // 로그인이 끝났는지(로그아웃, 기간 만료)
+  failure: number | "network" | "unanswered" | null; // 갱신 요청이 받는 오류
   refreshResponseDelay: number; // 새 토큰이 브라우저에 도착할 때까지 걸리는 시간
 };
 
@@ -23,7 +24,7 @@ const answer = (config: InternalAxiosRequestConfig, status: number, data: unknow
   return response;
 };
 
-const adapter: AxiosAdapter = async (config) => {
+const respond: AxiosAdapter = async (config) => {
   await wait(20);
   if (!config.url?.endsWith("/auth/refresh")) {
     const accepted = config.headers.Authorization === `Bearer ${server.accessToken}`;
@@ -33,10 +34,12 @@ const adapter: AxiosAdapter = async (config) => {
 
   server.refreshRequests += 1;
   if (server.failure === "network") throw new AxiosError("Network Error", AxiosError.ERR_NETWORK, config);
+  if (server.failure === "unanswered") return new Promise(() => {});
   if (server.failure) return answer(config, server.failure);
   const token = JSON.parse(config.data).refresh_token ?? server.cookie;
   if (!token) return answer(config, 400);
-  if (token !== server.refreshToken) return answer(config, 401);
+  if (server.ended) return answer(config, 401);
+  if (token !== server.refreshToken) return answer(config, 401, { code: "REFRESH_TOKEN_REPLACED" });
   server.accessToken = `access-${server.refreshRequests}`;
   server.refreshToken = `refresh-${server.refreshRequests}`;
   const tokens = { access_token: server.accessToken, refresh_token: server.refreshToken };
@@ -44,6 +47,13 @@ const adapter: AxiosAdapter = async (config) => {
   server.cookie = tokens.refresh_token;
   return answer(config, 200, tokens);
 };
+
+const timeLimit = async ({ timeout }: InternalAxiosRequestConfig) => {
+  await (timeout ? wait(timeout) : new Promise(() => {}));
+  throw new AxiosError("timeout", AxiosError.ECONNABORTED);
+};
+
+const adapter: AxiosAdapter = (config) => Promise.race([respond(config), timeLimit(config)]);
 
 // 탭마다 client 모듈이 따로 있다.
 const openTab = async () => {
@@ -64,7 +74,7 @@ beforeEach(() => {
   vi.stubGlobal("location", redirect);
   redirect.href = "";
   axios.defaults.adapter = adapter;
-  server = { accessToken: "access-0", refreshToken: "refresh-0", cookie: "refresh-0", refreshRequests: 0, failure: null, refreshResponseDelay: 20 };
+  server = { accessToken: "access-0", refreshToken: "refresh-0", cookie: "refresh-0", refreshRequests: 0, ended: false, failure: null, refreshResponseDelay: 20 };
   localStorage.setItem("access_token", "expired");
   localStorage.setItem("refresh_token", "refresh-0");
 });
@@ -105,18 +115,38 @@ it("still renews when the token another tab saved has expired as well", async ()
   expect(server.refreshRequests).toBe(1);
 });
 
-it("keeps every tab signed in when they renew at the same time", async () => {
-  server.refreshResponseDelay = 500; // 거부 응답이 다른 탭의 새 토큰보다 먼저 온다
+it("gives up after two retries even if other tabs keep saving tokens", async () => {
+  const { api } = await openTab();
+  const sent: unknown[] = [];
+  const refuseAll: AxiosAdapter = async (config) => {
+    sent.push(config.headers.Authorization);
+    await wait(20);
+    localStorage.setItem("access_token", `other tab ${sent.length}`);
+    return answer(config, 401);
+  };
+  expect(await finish([api.get("/a", { adapter: refuseAll })])).toEqual([401]);
+  expect(sent).toEqual(["Bearer expired", "Bearer other tab 1", "Bearer other tab 2"]);
+});
+
+// 거부 응답이 다른 탭의 새 토큰보다 먼저 온다.
+it.each([500, 5000])("keeps every tab signed in when one gets the new token %i ms after the others are refused", async (delay) => {
+  server.refreshResponseDelay = delay;
   const tabs = [await openTab(), await openTab(), await openTab()];
   expect(await finish(tabs.map(({ api }) => api.get("/a")))).toEqual(["ok", "ok", "ok"]);
   expect(storedTokens()).toEqual(["access-1", "refresh-1"]);
   expect(redirect.href).toBe("");
 });
 
-it.each(["network", 500, 503] as const)("stays signed in when renewing fails with %s", async (failure) => {
+it("waits for a server that takes 30 seconds to renew", async () => {
+  const { api } = await openTab();
+  server.refreshResponseDelay = 30_000;
+  expect(await finish([api.get("/a")])).toEqual(["ok"]);
+});
+
+it.each(["network", "unanswered", 500, 503] as const)("stays signed in when renewing fails with %s", async (failure) => {
   const { api } = await openTab();
   server.failure = failure;
-  expect(await finish([api.get("/a")])).toEqual([failure]);
+  expect(await finish([api.get("/a")])).toEqual([failure === "unanswered" ? "network" : failure]);
   expect(server.refreshRequests).toBe(1);
   expect(storedTokens()).toEqual(["expired", "refresh-0"]);
   expect(redirect.href).toBe("");
@@ -125,9 +155,18 @@ it.each(["network", 500, 503] as const)("stays signed in when renewing fails wit
   expect(await finish([api.get("/a")])).toEqual(["ok"]);
 });
 
-it("signs out when the server refuses the login", async () => {
+it("signs out at once when the login has ended", async () => {
   const { api } = await openTab();
-  server.refreshToken = "ended";
+  server.ended = true;
+  api.get("/a").catch(() => {});
+  await vi.advanceTimersByTimeAsync(200);
+  expect(storedTokens()).toEqual([null, null]);
+  expect(redirect.href).toBe("/login");
+});
+
+it("signs out when the token that replaced this one never arrives", async () => {
+  const { api } = await openTab();
+  server.refreshToken = "never arrived";
   expect(await finish([api.get("/a")])).toEqual([401]);
   expect(storedTokens()).toEqual([null, null]);
   expect(redirect.href).toBe("/login");

@@ -116,6 +116,9 @@ const createMockPdfPage = () => ({
   getTextContent: vi.fn(async () => ({ items: [], styles: {} })),
 });
 
+// pdf.js는 서버가 거부한 상태 코드를 오류의 status에 담는다.
+const unauthorized = () => Object.assign(new Error("Unexpected server response (401)"), { status: 401 });
+
 class MockResizeObserver {
   static instances: MockResizeObserver[] = [];
   private callback: ResizeObserverCallback;
@@ -378,7 +381,7 @@ describe("PdfChapterViewer PDF load logic", () => {
     expect(mockGetDocument.mock.calls[1][0]).toMatchObject({ disableWorker: false });
     expect(mockGetDocument.mock.calls[2][0]).toMatchObject({ disableWorker: true });
     expect(mockGetDocument.mock.calls[3][0]).toMatchObject({ disableWorker: true });
-    expect(mockRefreshAccessTokenForNonAxiosFlow).toHaveBeenCalledTimes(1);
+    expect(mockRefreshAccessTokenForNonAxiosFlow).not.toHaveBeenCalled();
   });
 
   it.each(["single", "double"] as const)("signals visible %s page failures without signaling ready", async (mode) => {
@@ -465,7 +468,7 @@ describe("PdfChapterViewer PDF load logic", () => {
     expect(mockGetDocument.mock.calls[2][0]).toMatchObject({ disableWorker: true });
     // 1차 실패한 loadingTask가 destroy로 정리되었는지 확인
     expect(destroyFn).toHaveBeenCalled();
-    expect(mockRefreshAccessTokenForNonAxiosFlow).toHaveBeenCalledTimes(1);
+    expect(mockRefreshAccessTokenForNonAxiosFlow).not.toHaveBeenCalled();
   });
 
   it("includes JWT Authorization header when access_token looks like JWT", async () => {
@@ -538,7 +541,7 @@ describe("PdfChapterViewer PDF load logic", () => {
     mockRefreshAccessTokenForNonAxiosFlow.mockResolvedValue({ accessToken: "new-token" });
     mockGetDocument
       .mockReturnValueOnce({
-        promise: Promise.reject(new Error("Unauthorized")),
+        promise: Promise.reject(unauthorized()),
         destroy: vi.fn(),
       })
       .mockReturnValueOnce({
@@ -575,7 +578,7 @@ describe("PdfChapterViewer PDF load logic", () => {
       mockRefreshAccessTokenForNonAxiosFlow.mockRejectedValue(new Error("refresh failed"));
       mockGetDocument
         .mockReturnValueOnce({
-          promise: Promise.reject(new Error("401")),
+          promise: Promise.reject(unauthorized()),
           destroy: vi.fn(),
         })
         .mockReturnValueOnce({
@@ -605,7 +608,7 @@ describe("PdfChapterViewer PDF load logic", () => {
   it("calls onDocumentLoad(0) when refresh fails and all fallbacks fail", async () => {
     mockRefreshAccessTokenForNonAxiosFlow.mockRejectedValue(new Error("refresh failed"));
     mockGetDocument
-      .mockReturnValueOnce({ promise: Promise.reject(new Error("1")), destroy: vi.fn() })
+      .mockReturnValueOnce({ promise: Promise.reject(unauthorized()), destroy: vi.fn() })
       .mockReturnValueOnce({ promise: Promise.reject(new Error("2")), destroy: vi.fn() })
       .mockReturnValueOnce({ promise: Promise.reject(new Error("3")), destroy: vi.fn() })
       .mockReturnValueOnce({ promise: Promise.reject(new Error("4")), destroy: vi.fn() });
