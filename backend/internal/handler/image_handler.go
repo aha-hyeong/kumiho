@@ -477,7 +477,7 @@ func (h *ImageHandler) GetPageImage(c *fiber.Ctx) error {
 		// 리사이즈 실패 시 원본 반환 (무시)
 	}
 
-	c.Set("Content-Type", contentType)
+	setImageContentType(c, contentType)
 	c.Set("Cache-Control", "public, max-age=31536000") // 1년 캐시
 	return c.Send(imageData)
 }
@@ -927,7 +927,7 @@ func (h *ImageHandler) getThumbnail(c *fiber.Ctx, resourceType, resourceID strin
 		contentType = "image/svg+xml"
 	}
 
-	c.Set("Content-Type", contentType)
+	setImageContentType(c, contentType)
 	c.Set("Cache-Control", "public, max-age=86400") // 1일 캐시
 	return c.Send(imageData)
 }
@@ -1057,6 +1057,19 @@ func getContentType(filename string) string {
 	}
 }
 
+// svgContentSecurityPolicy SVG 안의 스크립트, 폼, 외부 요청을 막는다. 문서에 든 스타일과 data: 이미지, 글꼴은 그대로 보인다.
+const svgContentSecurityPolicy = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:"
+
+// setImageContentType 책이나 외부에서 온 이미지의 Content-Type을 보안 헤더와 함께 설정한다.
+// SVG는 스크립트를 담을 수 있는 문서라서, 페이지로 열려도 실행되지 않도록 정책을 붙인다. <img>로 표시할 때는 영향이 없다.
+func setImageContentType(c *fiber.Ctx, contentType string) {
+	c.Set("Content-Type", contentType)
+	c.Set("X-Content-Type-Options", "nosniff")
+	if contentType == "image/svg+xml" {
+		c.Set("Content-Security-Policy", svgContentSecurityPolicy)
+	}
+}
+
 // PageImageByNumber 페이지 번호로 이미지 조회
 // GET /api/v1/chapters/:chapterId/pages/:pageNumber/image
 func (h *ImageHandler) PageImageByNumber(c *fiber.Ctx) error {
@@ -1142,7 +1155,7 @@ func (h *ImageHandler) PageImageByNumber(c *fiber.Ctx) error {
 			})
 		}
 
-		c.Set("Content-Type", "image/jpeg")
+		setImageContentType(c, "image/jpeg")
 		c.Set("Cache-Control", "public, max-age=31536000")
 		return c.Send(imageData)
 	}
@@ -1203,7 +1216,7 @@ func (h *ImageHandler) PageImageByNumber(c *fiber.Ctx) error {
 		imageData, _ = h.resizeImage(imageData, width)
 	}
 
-	c.Set("Content-Type", contentType)
+	setImageContentType(c, contentType)
 	c.Set("Cache-Control", "public, max-age=31536000")
 	return c.Send(imageData)
 }
