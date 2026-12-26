@@ -244,3 +244,84 @@ func TestProtectedSessionReuseAndThrottle(t *testing.T) {
 	}
 	assertStatus(tokens.AccessToken, 401)
 }
+
+// 서버를 JWT_SECRET 값마다 시작해, 이 서버가 로그인할 때 발급한 토큰만 받는지 확인한다.
+func TestProtectedAcceptsOnlyIssuedTokens(t *testing.T) {
+	published := []string{
+		"your-super-secret-key-change-in-production",
+		"your_secret_key",
+		"change-this-to-a-long-random-secret",
+	}
+	for _, value := range append([]string{"", "my-own-secret"}, published...) {
+		t.Run("JWT_SECRET="+value, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("DATA_DIR", dir)
+			t.Setenv("JWT_SECRET", value)
+			if err := database.Connect(filepath.Join(dir, "auth.db")); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = database.Close(); database.DB = nil })
+			startServer := func() (*service.AuthService, *config.Config, func(token string) int) {
+				t.Helper()
+				cfg, err := config.Load()
+				if err != nil {
+					t.Fatal(err)
+				}
+				auth := service.NewAuthService(repository.NewUserRepository(), repository.NewSessionRepository(), cfg)
+				app := fiber.New()
+				app.Get("/protected", NewAuthMiddleware(auth).Protected(), func(c *fiber.Ctx) error { return c.SendStatus(204) })
+				return auth, cfg, func(token string) int {
+					t.Helper()
+					req := httptest.NewRequest("GET", "/protected", nil)
+					req.Header.Set("Authorization", "Bearer "+token)
+					res, err := app.Test(req, -1)
+					if err != nil {
+						t.Fatal(err)
+					}
+					_ = res.Body.Close()
+					return res.StatusCode
+				}
+			}
+
+			auth, cfg, request := startServer()
+			tokens, err := auth.Register(&service.RegisterRequest{Username: "admin", Nickname: "Admin", Password: "password123"}, &service.LoginContext{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := request(tokens.AccessToken); got != 204 {
+				t.Fatalf("issued token = %d, want 204", got)
+			}
+
+			claims, err := auth.ValidateToken(tokens.AccessToken)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sign := func(key string) string {
+				t.Helper()
+				token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(key))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return token
+			}
+			for _, key := range published {
+				if got := request(sign(key)); got != 401 {
+					t.Errorf("token signed with %q = %d, want 401", key, got)
+				}
+			}
+			delete(claims, "sid")
+			if got := request(sign(cfg.JWTSecret)); got != 401 {
+				t.Errorf("token without a session ID = %d, want 401", got)
+			}
+
+			// 다시 시작해도 로그인이 유지된다.
+			auth, _, request = startServer()
+			if got := request(tokens.AccessToken); got != 204 {
+				t.Errorf("issued token after a restart = %d, want 204", got)
+			}
+			if _, err := auth.RefreshToken(tokens.RefreshToken); err != nil {
+				t.Errorf("renewing the login after a restart: %v", err)
+			}
+		})
+	}
+}
