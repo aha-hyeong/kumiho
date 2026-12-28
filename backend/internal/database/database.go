@@ -43,7 +43,7 @@ func Connect(dbPath string) error {
 	}
 
 	var err error
-	DB, err = sql.Open("sqlite3", dbPath+"?_foreign_keys=on&_busy_timeout=30000&_journal_mode=WAL")
+	DB, err = sql.Open("sqlite3", dbPath+"?_foreign_keys=on&_busy_timeout=30000&_journal_mode=WAL&_synchronous=NORMAL&_cache_size=-64000")
 	if err != nil {
 		return fmt.Errorf("failed to open database: %w", err)
 	}
@@ -75,7 +75,7 @@ func Close() error {
 // 마이그레이션 버전 관리
 // ============================================================
 
-const latestMigrationVersion = 48
+const latestMigrationVersion = 49
 
 // getMigrationVersion server_settings에서 현재 마이그레이션 버전 조회
 func getMigrationVersion() int {
@@ -563,6 +563,7 @@ func Migrate() error {
 	}
 	if newContentTables {
 		schema += seriesMetricsIndexesSQL
+		schema += volumesParentIndexSQL
 	}
 
 	if _, err := DB.Exec(schema); err != nil {
@@ -647,6 +648,7 @@ func Migrate() error {
 		{46, "Home 썸네일 DB 캐시 버전 추가", migrateThumbnailVersions},
 		{47, "시리즈 자동 커버 페이지 캐시 추가", migrateSeriesCoverPage},
 		{48, "시리즈 집계용 커버링 인덱스 추가", migrateSeriesMetricsIndexes},
+		{49, "볼륨 부모 ID 커버링 인덱스 추가", migrateVolumesParentIndex},
 	}
 
 	// 필요한 마이그레이션만 실행

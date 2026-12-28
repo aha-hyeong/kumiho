@@ -732,6 +732,11 @@ func (s *Scanner) ScanLibrary(ctx context.Context, library *model.Library) (resu
 		result.Errors = append(result.Errors, updateErr.Error())
 	}
 
+	// 대규모 스캔 이후 WAL 파일 비대화 방지 (비차단 패시브 체크포인트)
+	if database.DB != nil {
+		_, _ = database.DB.Exec("PRAGMA wal_checkpoint(PASSIVE)")
+	}
+
 	return result, nil
 }
 

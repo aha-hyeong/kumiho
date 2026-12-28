@@ -702,6 +702,54 @@ func (r *VolumeRepository) CountByParentID(db database.Queryer, parentID string)
 	return count, nil
 }
 
+// CountByParentIDBatch 여러 부모 볼륨 ID의 하위 볼륨 개수를 배치 조회
+func (r *VolumeRepository) CountByParentIDBatch(db database.Queryer, parentIDs []string) (map[string]int, error) {
+	db = database.GetQueryer(db)
+	result := make(map[string]int, len(parentIDs))
+	if len(parentIDs) == 0 {
+		return result, nil
+	}
+
+	const batchSize = 900
+	for start := 0; start < len(parentIDs); start += batchSize {
+		end := start + batchSize
+		if end > len(parentIDs) {
+			end = len(parentIDs)
+		}
+		chunk := parentIDs[start:end]
+		placeholders := strings.TrimRight(strings.Repeat("?,", len(chunk)), ",")
+		query := fmt.Sprintf(
+			`SELECT parent_id, COUNT(*) FROM volumes WHERE parent_id IN (%s) GROUP BY parent_id`,
+			placeholders,
+		)
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			args[i] = id
+		}
+
+		rows, err := db.Query(query, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var parentID string
+			var count int
+			if scanErr := rows.Scan(&parentID, &count); scanErr != nil {
+				_ = rows.Close()
+				return nil, scanErr
+			}
+			result[parentID] = count
+		}
+		if rowsErr := rows.Err(); rowsErr != nil {
+			_ = rows.Close()
+			return nil, rowsErr
+		}
+		_ = rows.Close()
+	}
+
+	return result, nil
+}
+
 // GetDistinctExtensions 시리즈 내 모든 볼륨의 고유한 확장자 목록 조회
 func (r *VolumeRepository) GetDistinctExtensions(db database.Queryer, seriesID string) ([]string, error) {
 	db = database.GetQueryer(db)

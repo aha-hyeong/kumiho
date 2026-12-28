@@ -2,6 +2,7 @@ package service
 
 import (
 	"log"
+	"strings"
 
 	"github.com/aha-hyeong/kumiho/backend/internal/model"
 	"github.com/aha-hyeong/kumiho/backend/internal/repository"
@@ -121,8 +122,7 @@ func (svc *SeriesEnrichService) EnrichHomeList(seriesList []model.Series, userID
 		m := metrics[s.ID]
 		s.TotalPageCount, s.ReadPageCount, s.ReadChapterUnits = m.TotalPageCount, m.ReadPageCount, m.ReadChapterUnits
 		s.VolumeCount, s.ChapterCount, s.DisplayUnit = m.VolumeCount, m.ChapterCount, m.DisplayUnit
-		url := util.SeriesCardThumbnailURL(s)
-		s.ThumbnailURL = &url
+		assignSeriesThumbnailURL(s)
 	}
 	return nil
 }
@@ -133,8 +133,7 @@ func (svc *SeriesEnrichService) EnrichSingle(s *model.Series, userID string) {
 }
 
 func (svc *SeriesEnrichService) enrichSingle(s *model.Series, userID string, prefetch *listPrefetch) {
-	url := util.SeriesCardThumbnailURL(s)
-	s.ThumbnailURL = &url
+	assignSeriesThumbnailURL(s)
 
 	if prefetch.hasMetrics {
 		m := prefetch.metrics[s.ID]
@@ -203,4 +202,19 @@ func (svc *SeriesEnrichService) assignDisplayUnit(s *model.Series) {
 	}
 
 	s.DisplayUnit = "volume"
+}
+
+// assignSeriesThumbnailURL skips thumbnail URL generation for plain-text series
+// without an explicit cover image so clients render the placeholder without 404 storms.
+func assignSeriesThumbnailURL(s *model.Series) {
+	if s == nil {
+		return
+	}
+	hasThumbnailPath := s.ThumbnailPath != nil && strings.TrimSpace(*s.ThumbnailPath) != ""
+	if !hasThumbnailPath && strings.EqualFold(strings.TrimSpace(s.Extension), "TXT") {
+		s.ThumbnailURL = nil
+		return
+	}
+	url := util.SeriesCardThumbnailURL(s)
+	s.ThumbnailURL = &url
 }

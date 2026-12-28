@@ -1218,10 +1218,14 @@ func (h *SeriesHandler) ListVolumes(c *fiber.Ctx) error {
 		volumeIDs[i] = v.ID
 	}
 
-	// 페이지 정보 및 진행도 배치 조회
+	// 페이지 정보, 진행도 및 하위 볼륨 개수 배치 조회
 	totalPageMap, _ := h.volumeRepo.GetTotalPagesBatch(nil, volumeIDs)
 	readPageMap, _ := h.volumeRepo.GetReadPagesBatch(nil, userID, volumeIDs)
 	progressPercentMap, _ := h.volumeRepo.GetProgressPercentBatch(nil, userID, volumeIDs)
+	subVolCountMap, subVolErr := h.volumeRepo.CountByParentIDBatch(nil, volumeIDs)
+	if subVolErr != nil {
+		log.Printf("failed to batch count sub-volumes for series %s: %v", seriesID, subVolErr)
+	}
 
 	// 응답 데이터 구성 (썸네일 URL + 완독 상태 + 진행도)
 	result := make([]VolumeResponse, len(volumes))
@@ -1232,9 +1236,9 @@ func (h *SeriesHandler) ListVolumes(c *fiber.Ctx) error {
 			volumes[i].IsBookmarked = series.IsBookmarked
 		}
 
-		// 하위 볼륨 개수 조회 (볼륨 썸네일/플레이스홀더 fallback 판단에도 사용)
-		if subVolCount, err := h.volumeRepo.CountByParentID(nil, vID); err == nil {
-			volumes[i].SubVolumeCount = subVolCount
+		// 하위 볼륨 개수 매핑 (볼륨 썸네일/플레이스홀더 fallback 판단에도 사용)
+		if subVolErr == nil {
+			volumes[i].SubVolumeCount = subVolCountMap[vID]
 		}
 
 		// 이미지 핸들러가 PDF/EPUB/재귀 탐색 및 플레이스홀더 fallback을 처리한다.
