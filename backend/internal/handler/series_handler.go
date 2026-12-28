@@ -191,6 +191,14 @@ func (h *SeriesHandler) ListByLibrary(c *fiber.Ctx) error {
 		})
 	}
 
+	if etag, etagErr := h.seriesRepo.GetLibraryListETag(nil, library, userID); etagErr == nil && etag != "" {
+		c.Set("ETag", etag)
+		c.Set("Cache-Control", "private, no-cache")
+		if strings.TrimSpace(c.Get("If-None-Match")) == etag {
+			return c.SendStatus(fiber.StatusNotModified)
+		}
+	}
+
 	if library.Type == "SYSTEM" {
 		// 시스템 라이브러리(좋아요)인 경우 북마크된 시리즈 조회
 		seriesList, err = h.seriesRepo.FindBookmarked(nil, userID, role == model.RoleMaster)

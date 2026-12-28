@@ -5,6 +5,7 @@ import type { User } from "../types/user";
 import { useViewerStore } from "./viewerStore";
 import { useAtmosphereStore } from "./atmosphereStore";
 import { disconnectSSE } from "../hooks/useSSE";
+import { clearLibrarySeriesCache } from "../utils/librarySeriesCache";
 
 interface AuthState {
   user: User | null;
@@ -56,6 +57,7 @@ export const useAuthStore = create<AuthState>()(
         }
         // SSE 연결 즉시 종료 (컴포넌트 언마운트와 무관하게 확실히 끊기)
         disconnectSSE();
+        clearLibrarySeriesCache();
         localStorage.removeItem("access_token");
         localStorage.removeItem("refresh_token");
         useViewerStore.getState().reset();

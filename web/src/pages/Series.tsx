@@ -10,6 +10,7 @@ import { SeriesCard } from "../components/SeriesCard";
 import { api, seriesAPI, volumeAPI, downloadAPI } from "../api/client";
 import { initiateDownload } from "../utils/download";
 import { useAuthStore } from "../stores/authStore";
+import { useLibraryStore } from "../stores/libraryStore";
 import { useAudioPlayerStore } from "../stores/audioPlayerStore";
 import { buildViewerRouteState } from "../utils/viewerRouteState";
 import { rememberReturnFocus, takeReturnFocus } from "../utils/returnFocus";
@@ -165,14 +166,21 @@ export function SeriesPage() {
       // 2. 등장인물 정보 비동기 로드
       refreshCharacters();
 
-      // 3. 라이브러리 정보는 시리즈 데이터 로드 후 비동기로 처리 (병목 방지)
+      // 3. 라이브러리 정보는 스토어 캐시를 우선 사용하고 없을 때만 비동기로 조회 (병목 방지)
       if (seriesData.library_id) {
-        api
-          .get(`/libraries/${seriesData.library_id}`)
-          .then((libRes) => {
-            setLibrary(libRes.data);
-          })
-          .catch((err) => console.error("Failed to load library:", err));
+        const cachedLib = useLibraryStore
+          .getState()
+          .libraries.find((lib) => lib.id === seriesData.library_id && lib.name);
+        if (cachedLib) {
+          setLibrary(cachedLib as unknown as Library);
+        } else {
+          api
+            .get(`/libraries/${seriesData.library_id}`)
+            .then((libRes) => {
+              setLibrary(libRes.data);
+            })
+            .catch((err) => console.error("Failed to load library:", err));
+        }
       }
     } catch (error) {
       console.error("Failed to load series:", error);

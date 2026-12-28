@@ -6,6 +6,7 @@ import type { Series } from "../types/series";
 import { LibraryPage } from "./Library";
 import styles from "./Library.module.css";
 import { rememberReturnFocus } from "../utils/returnFocus";
+import { clearLibrarySeriesCache } from "../utils/librarySeriesCache";
 
 const { mocks, libraryStoreState, authStoreState } = vi.hoisted(() => {
   const libraryGetMock = vi.fn();
@@ -247,6 +248,7 @@ describe("LibraryPage series index", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    clearLibrarySeriesCache();
     libraryStoreState.refreshKey = 0;
     MockResizeObserver.instances = [];
     globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
