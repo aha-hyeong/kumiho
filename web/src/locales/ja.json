@@ -587,6 +587,19 @@
         "order_failed": "順序の保存に失敗しました。",
         "visibility_failed": "可視性の変更に失敗しました。",
         "empty_fields": "名前とパスを入力してください。"
+      },
+      "metadata_rules": {
+        "title": "メタデータ認識ルール",
+        "reset": "デフォルトに戻す",
+        "unit_volume": "巻",
+        "unit_chapter": "話",
+        "mode_extracted": "番号抽出",
+        "mode_sequential": "連番 (+1)",
+        "name_placeholder": "ルール名 (例: Book接頭辞)",
+        "pattern_placeholder": "正規表現 (例: (?i)Book\\s*(?P<volume>\\d+))",
+        "add": "ルール追加",
+        "tester_label": "ルールテスト (ファイル名入力)",
+        "tester_no_match": "一致するカスタム/範囲ルールなし (デフォルトパーサー適用)"
       }
     },
     "users": {
@@ -830,7 +843,8 @@
       "reset_chapter_msg": "読書記録をリセットしますか？",
       "reset_chapter_complete_msg": "既読状態を解除して読書記録をリセットしますか？",
       "reset_chapter_title": "既読解除 (リセット)",
-      "no_readable_chapter": "読める話がありません。"
+      "no_readable_chapter": "読める話がありません。",
+      "resync_failed": "シリーズの再同期に失敗しました。"
     },
     "card": {
       "menu_tooltip": "メニュー"
@@ -907,6 +921,10 @@
         "reset_warning_unmanaged_asset": "管理対象外のアセット {{asset}} はスキップしました。",
         "reset_warning_remove_failed": "アセット {{asset}} の削除に失敗しました。"
       }
+    },
+    "actions": {
+      "resync": "シリーズ再同期",
+      "resyncing": "スキャン中..."
     }
   },
   "volume": {

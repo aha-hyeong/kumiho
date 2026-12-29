@@ -43,7 +43,7 @@ var (
 
 // 지원하는 이미지 확장자
 var imageExtensions = map[string]bool{
-	".jpg": true, ".jpeg": true, ".png": true, ".webp": true, ".gif": true, ".bmp": true,
+	".jpg": true, ".jpeg": true, ".png": true, ".webp": true, ".gif": true, ".bmp": true, ".tif": true, ".tiff": true,
 }
 
 // 지원하는 아카이브 확장자
@@ -1846,6 +1846,7 @@ func (s *Scanner) scanSeriesContent(ctx context.Context, series *model.Series, e
 	volNumMap := make(map[string]int)
 	volUnitMap := make(map[string]string) // Store unit type
 	lastVolNum := -1                      // 0번 볼륨(Prologue) 허용을 위해 -1부터 시작
+	parseRules := CompileVolumeParseRules(repository.GetVolumeParseRulesJSON(s.settingRepo))
 
 	for _, name := range names {
 		displayName := strings.TrimSuffix(name, filepath.Ext(name))
@@ -1855,14 +1856,15 @@ func (s *Scanner) scanSeriesContent(ctx context.Context, series *model.Series, e
 		entry := entryMap[name]
 
 		// 폴더인 경우에도 번호 및 단위 파싱 시도 (1부, 2부 등 대응)
-		// 제목 자체가 숫자인 경우(예: "1984.epub", "86.zip") 제목 속 숫자가 권 번호로 오인되지 않도록
+		// 제목 자체가 숫자인 경우(예: "1984.epub", "86.zip", "2312.epub") 제목 속 숫자가 권 번호로 오인되지 않도록
 		// 시리즈명/폴더명 접두사를 제거한 문자열에서 권/화 번호를 파싱한다.
 		parseTarget := stripSeriesTitleForParsing(series.Title, filepath.Base(seriesPath), displayName)
 		var num int
 		var unit string
+		var sequential bool
 		var ok bool
 		if parseTarget != "" {
-			num, unit, ok = parseVolumeNumber(parseTarget)
+			num, unit, sequential, ok = parseVolumeNumberWithRules(parseTarget, entry != nil && entry.IsDir(), parseRules)
 		}
 		if ok {
 			parsedNum = num
@@ -1876,7 +1878,15 @@ func (s *Scanner) scanSeriesContent(ctx context.Context, series *model.Series, e
 
 		// 할당할 번호 결정 (Strategy: Monotonic)
 		assignNum := 0
-		if ok && parsedNum == 0 {
+		if ok && sequential {
+			// 연속 회차 묶음(예: 001-025.zip, 026-050.zip)은 직전 권수에서 +1 순차 할당
+			if lastVolNum < 0 {
+				assignNum = 1
+			} else {
+				assignNum = lastVolNum + 1
+			}
+			lastVolNum = assignNum
+		} else if ok && parsedNum == 0 {
 			// 0번(Prologue)인 경우 강제로 0 할당, 메인 번호 흐름(lastVolNum)에 영향 주지 않음
 			assignNum = 0
 		} else if ok {

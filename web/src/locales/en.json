@@ -587,6 +587,19 @@
         "order_failed": "Failed to save order.",
         "visibility_failed": "Failed to change visibility.",
         "empty_fields": "Please enter name and path."
+      },
+      "metadata_rules": {
+        "title": "Metadata Parsing Rules",
+        "reset": "Reset Defaults",
+        "unit_volume": "Volume",
+        "unit_chapter": "Chapter",
+        "mode_extracted": "Extracted",
+        "mode_sequential": "Sequential (+1)",
+        "name_placeholder": "Rule name (e.g. Book prefix)",
+        "pattern_placeholder": "Regex (e.g. (?i)Book\\s*(?P<volume>\\d+))",
+        "add": "Add Rule",
+        "tester_label": "Rule Tester (enter filename)",
+        "tester_no_match": "No custom/range rule matched (default parser applies)"
       }
     },
     "users": {
@@ -830,7 +843,8 @@
       "reset_chapter_msg": "Do you want to reset reading progress?",
       "reset_chapter_complete_msg": "Do you want to unmark as read and reset reading progress?",
       "reset_chapter_title": "Unmark as Read (Reset)",
-      "no_readable_chapter": "No readable chapters available."
+      "no_readable_chapter": "No readable chapters available.",
+      "resync_failed": "Failed to resync series."
     },
     "card": {
       "menu_tooltip": "More"
@@ -907,6 +921,10 @@
         "reset_warning_unmanaged_asset": "Skipped unmanaged asset {{asset}}.",
         "reset_warning_remove_failed": "Failed to remove asset {{asset}}."
       }
+    },
+    "actions": {
+      "resync": "Resync Series",
+      "resyncing": "Scanning..."
     }
   },
   "volume": {

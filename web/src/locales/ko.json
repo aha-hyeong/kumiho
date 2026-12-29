@@ -587,6 +587,19 @@
         "order_failed": "순서 저장에 실패했습니다.",
         "visibility_failed": "가시성 변경에 실패했습니다.",
         "empty_fields": "이름과 경로를 입력해주세요."
+      },
+      "metadata_rules": {
+        "title": "메타데이터 인식 규칙",
+        "reset": "기본값 복원",
+        "unit_volume": "권",
+        "unit_chapter": "화",
+        "mode_extracted": "번호 추출",
+        "mode_sequential": "순차 (+1)",
+        "name_placeholder": "규칙 이름 (예: Book 접두사)",
+        "pattern_placeholder": "정규식 (예: (?i)Book\\s*(?P<volume>\\d+))",
+        "add": "규칙 추가",
+        "tester_label": "규칙 테스트 (파일명 입력)",
+        "tester_no_match": "일치하는 사용자/범위 규칙 없음 (기본 권/화 파서 적용)"
       }
     },
     "users": {
@@ -830,7 +843,8 @@
       "reset_chapter_msg": "독서 기록을 초기화하시겠습니까?",
       "reset_chapter_complete_msg": "완독 상태를 해제하고 독서 기록을 초기화하시겠습니까?",
       "reset_chapter_title": "완독 해제 (초기화)",
-      "no_readable_chapter": "읽을 수 있는 챕터가 없습니다."
+      "no_readable_chapter": "읽을 수 있는 챕터가 없습니다.",
+      "resync_failed": "시리즈 재동기화에 실패했습니다."
     },
     "card": {
       "menu_tooltip": "더보기"
@@ -907,6 +921,10 @@
         "reset_warning_unmanaged_asset": "관리 대상이 아닌 자산 {{asset}} 은(는) 건너뛰었습니다.",
         "reset_warning_remove_failed": "자산 {{asset}} 삭제에 실패했습니다."
       }
+    },
+    "actions": {
+      "resync": "시리즈 재동기화",
+      "resyncing": "스캔 중..."
     }
   },
   "volume": {

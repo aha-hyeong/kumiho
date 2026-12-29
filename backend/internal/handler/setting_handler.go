@@ -99,6 +99,11 @@ func (h *SettingHandler) ListSettings(c *fiber.Ctx) error {
 	// Swipe defaults belong to the user, never the server.
 	settingsMap["swipe_direction"] = "ltr"
 
+	// Expose built-in volume_parse_rules defaults when not explicitly customized yet.
+	if _, exists := settingsMap[scanner.VolumeParseRulesSettingKey]; !exists {
+		settingsMap[scanner.VolumeParseRulesSettingKey] = scanner.DefaultVolumeParseRulesJSON()
+	}
+
 	// 2. 사용자별 설정이 있으면 덮어쓰기
 	if userID != "" {
 		userSettings, err := h.userRepo.GetByUser(nil, userID)
@@ -310,6 +315,10 @@ func (h *SettingHandler) validateSettingValue(key, value string) error {
 	case "app_language":
 		if !validLanguages[value] {
 			return fiber.NewError(fiber.StatusBadRequest, "Invalid app_language value")
+		}
+	case scanner.VolumeParseRulesSettingKey:
+		if _, err := scanner.ValidateVolumeParseRulesJSON(value); err != nil {
+			return fiber.NewError(fiber.StatusBadRequest, err.Error())
 		}
 	case "original_title_locale":
 		if !validLanguages[value] {

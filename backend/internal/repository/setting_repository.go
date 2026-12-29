@@ -65,6 +65,22 @@ func PreferredOriginalTitleLocaleWithQuery(q database.Queryer, repo SettingRepos
 	return "ko"
 }
 
+// GetVolumeParseRulesJSON returns the stored volume_parse_rules JSON string (or empty string for defaults).
+func GetVolumeParseRulesJSON(repo SettingRepository) string {
+	return GetVolumeParseRulesJSONWithQuery(nil, repo)
+}
+
+func GetVolumeParseRulesJSONWithQuery(q database.Queryer, repo SettingRepository) string {
+	if repo == nil {
+		return ""
+	}
+	setting, err := repo.GetByKey(q, "volume_parse_rules")
+	if err != nil || setting == nil {
+		return ""
+	}
+	return strings.TrimSpace(setting.Value)
+}
+
 type SettingRepository interface {
 	GetByKey(q database.Queryer, key string) (*model.Setting, error)
 	GetAll(q database.Queryer) ([]model.Setting, error)

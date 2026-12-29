@@ -43,6 +43,7 @@ import { useLibraryStore, type Library } from "../../stores/libraryStore";
 import type { LibraryType } from "../../types/series";
 import { useScanStore } from "../../stores/scanStore";
 import { Toast } from "../common/Toast";
+import { VolumeParseRulesSection } from "./VolumeParseRulesSection";
 import { AlertModal } from "../modals/AlertModal";
 import commonStyles from "./SettingsComponents.module.css";
 import styles from "./LibrariesTab.module.css";
@@ -1138,6 +1139,8 @@ export function LibrariesTab() {
           </div>
         </div>
       </div>
+
+      <VolumeParseRulesSection onStatus={setStatus} />
 
       <div className={commonStyles.settingsSection}>
         <div className={styles.listHeader}>
