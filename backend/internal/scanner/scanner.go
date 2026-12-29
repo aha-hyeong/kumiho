@@ -1855,7 +1855,15 @@ func (s *Scanner) scanSeriesContent(ctx context.Context, series *model.Series, e
 		entry := entryMap[name]
 
 		// 폴더인 경우에도 번호 및 단위 파싱 시도 (1부, 2부 등 대응)
-		num, unit, ok := parseVolumeNumber(displayName)
+		// 제목 자체가 숫자인 경우(예: "1984.epub", "86.zip") 제목 속 숫자가 권 번호로 오인되지 않도록
+		// 시리즈명/폴더명 접두사를 제거한 문자열에서 권/화 번호를 파싱한다.
+		parseTarget := stripSeriesTitleForParsing(series.Title, filepath.Base(seriesPath), displayName)
+		var num int
+		var unit string
+		var ok bool
+		if parseTarget != "" {
+			num, unit, ok = parseVolumeNumber(parseTarget)
+		}
 		if ok {
 			parsedNum = num
 			parsedUnit = unit
