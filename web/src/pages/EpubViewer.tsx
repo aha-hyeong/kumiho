@@ -317,6 +317,13 @@ export function EpubViewer({
     }
   }, []);
 
+  const isVisibleAtStart = chapterPageDisplay <= 1;
+  const isVisibleAtEnd = chapterTotalDisplay > 0 && chapterPageDisplay >= chapterTotalDisplay;
+  const hasInternalPrevPart = spinePosition.spineIndex > 0 || spinePosition.atStart === false;
+  const hasInternalNextPart =
+    (spinePosition.spineLength > 0 && spinePosition.spineIndex < spinePosition.spineLength - 1) ||
+    spinePosition.atEnd === false;
+
   const handleNext = useCallback(() => {
     const attemptNext = async () => {
       if (!viewerRef.current?.next) return;
@@ -331,7 +338,9 @@ export function EpubViewer({
         return;
       }
 
-      if (!isEndNavigationReady) return;
+      // 내부 spine/페이지가 남아 있는 것이 확인된 상태에서는 빠른 페이지 넘김 중 일시적인
+      // 이동 실패를 책의 마지막으로 오인하지 않는다.
+      if (!isEndNavigationReady || hasInternalNextPart) return;
       if (showNextHint && onReachedEndNext) {
         clearHintTimeout();
         setNextHintTriggeredChapterId(null);
@@ -357,6 +366,7 @@ export function EpubViewer({
   }, [
     onReachedEndNext,
     isEndNavigationReady,
+    hasInternalNextPart,
     showNextHint,
     showPrevHint,
     nextChapterTitle,
@@ -364,13 +374,6 @@ export function EpubViewer({
     clearPendingProgress,
     clearHintTimeout,
   ]);
-
-  const isVisibleAtStart = chapterPageDisplay <= 1;
-  const isVisibleAtEnd = chapterTotalDisplay > 0 && chapterPageDisplay >= chapterTotalDisplay;
-  const hasInternalPrevPart = spinePosition.spineIndex > 0 || spinePosition.atStart === false;
-  const hasInternalNextPart =
-    (spinePosition.spineLength > 0 && spinePosition.spineIndex < spinePosition.spineLength - 1) ||
-    spinePosition.atEnd === false;
   const canScrolledPullPrev = hasInternalPrevPart || Boolean(onReachedStartPrev);
   const canScrolledPullNext = hasInternalNextPart || Boolean(onReachedEndNext);
   const prevPullTitle = hasInternalPrevPart

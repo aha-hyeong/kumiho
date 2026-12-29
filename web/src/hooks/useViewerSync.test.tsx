@@ -275,4 +275,33 @@ describe("useViewerSync", () => {
       nowSpy.mockRestore();
     }
   });
+
+  it("waits for viewerAPI.start to finish before sending resume-check on takeover", async () => {
+    let resolveStart!: () => void;
+    const startPromise = new Promise<void>((resolve) => {
+      resolveStart = resolve;
+    });
+    mocks.viewerStart.mockReturnValueOnce(startPromise);
+
+    const { result } = renderHook(() =>
+      useViewerSync({
+        seriesId: "series-1",
+        chapterId: "chapter-1",
+        currentPage: 1,
+        isLoading: false,
+      }),
+    );
+
+    expect(mocks.viewerStart).toHaveBeenCalledTimes(1);
+    expect(mocks.viewerResumeCheck).not.toHaveBeenCalled();
+
+    window.dispatchEvent(new Event("focus"));
+    expect(mocks.viewerResumeCheck).not.toHaveBeenCalled();
+
+    resolveStart();
+    await waitFor(() => {
+      expect(mocks.viewerResumeCheck).toHaveBeenCalledTimes(1);
+    });
+    expect(result.current.terminatedInfo.isOpen).toBe(false);
+  });
 });

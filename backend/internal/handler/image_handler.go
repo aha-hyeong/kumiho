@@ -972,12 +972,22 @@ func (h *ImageHandler) ServeChapterEpub(c *fiber.Ctx) error {
 		}
 	}
 
+	outerZipPath, zipEntryName, isZipEntry := util.SplitZipEntryPath(chapter.Path)
 	chapterPathLower := strings.ToLower(chapter.Path)
-	if !strings.HasSuffix(chapterPathLower, ".epub") && !strings.HasSuffix(chapterPathLower, ".txt") {
+	isTextArchive := !isZipEntry && isArchiveFile(chapterPathLower) && chapter.TotalPositions > 0
+	isZipEpubEntry := isZipEntry && isArchiveFile(strings.ToLower(outerZipPath)) && strings.HasSuffix(strings.ToLower(zipEntryName), ".epub")
+	isZipTxtEntry := isZipEntry && isArchiveFile(strings.ToLower(outerZipPath)) && strings.HasSuffix(strings.ToLower(zipEntryName), ".txt")
+
+	if !strings.HasSuffix(chapterPathLower, ".epub") && !strings.HasSuffix(chapterPathLower, ".txt") && !isTextArchive && !isZipEpubEntry && !isZipTxtEntry {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "not an epub chapter"})
 	}
 
-	realFullPath, err := h.resolveSecurePath(chapter.Path)
+	targetDiskPath := chapter.Path
+	if isZipEntry {
+		targetDiskPath = outerZipPath
+	}
+
+	realFullPath, err := h.resolveSecurePath(targetDiskPath)
 	if err != nil {
 		if errors.Is(err, ErrInvalidPath) {
 			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid file path"})
@@ -994,16 +1004,48 @@ func (h *ImageHandler) ServeChapterEpub(c *fiber.Ctx) error {
 	}
 
 	c.Set("Content-Type", "application/epub+zip")
-	if strings.HasSuffix(chapterPathLower, ".txt") {
-		raw, err := os.ReadFile(realFullPath)
-		if err != nil {
-			if os.IsNotExist(err) {
-				return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "file not found"})
+	if isZipEpubEntry {
+		epubBytes, readErr := util.ReadZipEntryBytes(realFullPath, zipEntryName)
+		if readErr != nil {
+			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to read epub entry from archive"})
+		}
+		return c.Send(epubBytes)
+	}
+
+	if strings.HasSuffix(chapterPathLower, ".txt") || isTextArchive || isZipTxtEntry {
+		var raw []byte
+		var encoding string
+		if isZipTxtEntry {
+			entryBytes, readErr := util.ReadZipEntryBytes(realFullPath, zipEntryName)
+			if readErr != nil {
+				return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to read txt entry from archive"})
 			}
-			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to read txt file"})
+			raw = entryBytes
+		} else if isTextArchive {
+			decodedText, _, enc, zipErr := util.ReadTextFromZipArchive(realFullPath)
+			if zipErr != nil {
+				if errors.Is(zipErr, util.ErrNotTextOnlyArchive) {
+					return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "not an epub chapter"})
+				}
+				if errors.Is(zipErr, util.ErrUnsupportedTextEncoding) {
+					return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "unsupported text encoding"})
+				}
+				return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to read txt archive"})
+			}
+			raw = []byte(decodedText)
+			encoding = enc
+		} else {
+			var readErr error
+			raw, readErr = os.ReadFile(realFullPath)
+			if readErr != nil {
+				if os.IsNotExist(readErr) {
+					return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "file not found"})
+				}
+				return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to read txt file"})
+			}
 		}
 
-		epubData, encoding, err := buildTextEpub(textEpubSource{
+		epubData, buildEncoding, err := buildTextEpub(textEpubSource{
 			ChapterID: chapter.ID,
 			Title:     chapter.Title,
 			FileName:  chapter.Path,
@@ -1018,6 +1060,9 @@ func (h *ImageHandler) ServeChapterEpub(c *fiber.Ctx) error {
 			}
 			log.Printf("[IMAGE_HANDLER] failed to convert txt chapter %s to epub: %v", chapter.ID, err)
 			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to convert txt to epub"})
+		}
+		if encoding == "" {
+			encoding = buildEncoding
 		}
 
 		// TXT 변환 응답은 메모리 Buffer이므로 Range 요청을 지원하지 않음 (Accept-Ranges 제외)

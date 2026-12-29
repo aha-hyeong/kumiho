@@ -10,6 +10,7 @@ const viewerPrevSpy = vi.hoisted(() => vi.fn().mockResolvedValue(true));
 
 const goToCFISpy = vi.fn();
 const goToProgressSpy = vi.fn();
+let latestChapterLocationChange: ((loc: Record<string, unknown>) => void) | undefined;
 
 vi.mock("../../../utils/browserDetect", () => ({
   isOldIOSSafari: isOldIOSSafariMock,
@@ -18,7 +19,10 @@ vi.mock("../../../utils/browserDetect", () => ({
 vi.mock("../../../features/epub-viewer/components/EpubChapterViewer", async () => {
   const React = await import("react");
 
-  const MockEpubChapterViewer = React.forwardRef((_props: unknown, ref: React.ForwardedRef<unknown>) => {
+  const MockEpubChapterViewer = React.forwardRef((props: { onLocationChange?: (loc: Record<string, unknown>) => void }, ref: React.ForwardedRef<unknown>) => {
+    React.useEffect(() => {
+      latestChapterLocationChange = props.onLocationChange;
+    }, [props.onLocationChange]);
     React.useImperativeHandle(ref, () => ({
       next: viewerNextSpy,
       prev: viewerPrevSpy,
@@ -775,5 +779,44 @@ describe("EpubViewer UI", () => {
       expect(onReachedEndNext).toHaveBeenCalledTimes(1);
     });
     expect(viewerNextSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("should not trigger end-of-book when internal spine parts still remain", async () => {
+    const props = createDefaultProps();
+    const onReachedEndNext = vi.fn();
+    viewerNextSpy.mockResolvedValueOnce(false);
+
+    render(
+      <MemoryRouter>
+        <EpubViewer
+          {...props}
+          onReachedEndNext={onReachedEndNext}
+          isEndNavigationReady
+        />
+      </MemoryRouter>,
+    );
+
+    latestChapterLocationChange?.({
+      cfi: "epubcfi(/6/2!/4/2)",
+      chapterHref: "chapter1.xhtml",
+      percentage: 0.2,
+      currentPage: 2,
+      totalPages: 10,
+      spineIndex: 0,
+      spineLength: 5,
+      atStart: false,
+      atEnd: false,
+    });
+
+    await waitFor(() => {
+      expect(props.onLocationChange).toHaveBeenCalled();
+    });
+
+    fireEvent.click(screen.getByLabelText("epub_viewer.footer.next_page"));
+
+    await waitFor(() => {
+      expect(viewerNextSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(onReachedEndNext).not.toHaveBeenCalled();
   });
 });

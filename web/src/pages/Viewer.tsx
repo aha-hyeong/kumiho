@@ -69,7 +69,10 @@ export function ViewerPage() {
     }
 
     const chapterPath = loaderData.chapter.path?.toLowerCase() ?? "";
-    if (chapterPath.endsWith(".epub") || chapterPath.endsWith(".txt")) {
+    const isTextArchive =
+      (chapterPath.endsWith(".zip") || chapterPath.endsWith(".cbz")) &&
+      (loaderData.chapter.total_positions ?? 0) > 0;
+    if (chapterPath.endsWith(".epub") || chapterPath.endsWith(".txt") || isTextArchive) {
       setViewerIncognito(false);
       setEpubIncognito(true);
       return;
@@ -159,9 +162,12 @@ export function ViewerPage() {
   const isPdf = chapterPath.endsWith(".pdf");
   const isEpub = chapterPath.endsWith(".epub");
   const isText = chapterPath.endsWith(".txt");
+  const isTextArchive =
+    (chapterPath.endsWith(".zip") || chapterPath.endsWith(".cbz")) &&
+    (loaderData.chapter.total_positions ?? 0) > 0;
   const shouldUseImageRouteForPdf = isPdf && loaderData.chapter.render_mode === "image";
 
-  const route = isEpub || isText ? (
+  const route = isEpub || isText || isTextArchive ? (
     <EpubViewerRoute loaderData={loaderData} />
   ) : isPdf && !shouldUseImageRouteForPdf ? (
     <PdfViewerRoute key={loaderData.chapter.id} loaderData={loaderData} onContentReady={setPaintedPdfChapterId} />

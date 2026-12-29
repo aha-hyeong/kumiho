@@ -31,6 +31,8 @@ export function useViewerSync({
     reason: "",
   });
   const hasStarted = useRef(false);
+  const startPromiseRef = useRef<Promise<void> | null>(null);
+  const startCompletedRef = useRef(false);
   const initializedChapterKeyRef = useRef<string | null>(null);
   const resumeCheckInFlightRef = useRef(false);
   const currentPageRef = useRef(currentPage);
@@ -58,6 +60,7 @@ export function useViewerSync({
   useEffect(() => {
     if (chapterId && !hasStarted.current) {
       hasStarted.current = true;
+      startCompletedRef.current = false;
 
       const startWithRetry = async (attempt: number) => {
         try {
@@ -70,7 +73,10 @@ export function useViewerSync({
         }
       };
 
-      startWithRetry(1);
+      const startPromise = startWithRetry(1).finally(() => {
+        startCompletedRef.current = true;
+      });
+      startPromiseRef.current = startPromise;
     }
   }, [seriesId, chapterId]);
 
@@ -90,13 +96,18 @@ export function useViewerSync({
   const runResumeCheck = useCallback(async (options?: { force?: boolean }) => {
     const force = options?.force === true;
     if (!chapterId || resumeCheckInFlightRef.current) return;
-    const now = Date.now();
-    if (!force && now - lastResumeCheckAtRef.current < RESUME_CHECK_MIN_INTERVAL_MS) {
-      return;
-    }
-    lastResumeCheckAtRef.current = now;
     resumeCheckInFlightRef.current = true;
     try {
+      // 새 뷰어 세션의 viewer/start가 소유권을 획득하기 전에 resume-check가 먼저 도달해
+      // 자기 자신이 VIEWER_TAKEN_OVER(409)로 종료되는 레이스 컨디션을 방지한다.
+      if (!startCompletedRef.current && startPromiseRef.current) {
+        await startPromiseRef.current;
+      }
+      const now = Date.now();
+      if (!force && now - lastResumeCheckAtRef.current < RESUME_CHECK_MIN_INTERVAL_MS) {
+        return;
+      }
+      lastResumeCheckAtRef.current = now;
       await viewerAPI.resumeCheck({
         series_id: seriesId || "",
         chapter_id: chapterId,
@@ -117,7 +128,6 @@ export function useViewerSync({
   useEffect(() => {
     if (!chapterId) return;
 
-    // 뷰어가 준비되는 즉시 1회 검증 (모바일 복귀 이벤트 누락 보완)
     void runResumeCheck({ force: true });
 
     const onVisibilityChange = () => {

@@ -1709,7 +1709,9 @@ const EpubChapterViewer = forwardRef<EpubChapterViewerHandles, EpubChapterViewer
       };
 
       const withNavigation = async (action: () => Promise<boolean | void> | boolean | void): Promise<boolean> => {
-        if (isNavigatingRef.current) return false;
+        // 이미 페이지 전환이 진행 중일 때 false를 반환하면 상위 EpubViewer가
+        // 책의 마지막/처음 도달로 오인하므로 true를 반환해 중복 입력만 무시한다.
+        if (isNavigatingRef.current) return true;
         const before = getNavigationSnapshot();
         isNavigatingRef.current = true;
         if (containerRef.current) containerRef.current.style.opacity = "0";
