@@ -278,6 +278,7 @@ export const seriesAPI = {
   update: (seriesId: string, data: UpdateSeriesRequest) => api.patch(`/series/${seriesId}`, data),
   resetMetadata: (seriesId: string) =>
     api.post<{ series: Series; warnings?: string[] }>(`/series/${seriesId}/reset-metadata`).then((res) => res.data),
+  scan: (seriesId: string) => api.post(`/series/${seriesId}/scan`),
   translateDescription: (seriesId: string, targetLang?: string) =>
     api
       .post<{

@@ -1021,6 +1021,46 @@ func (h *LibraryHandler) UpdateOrder(c *fiber.Ctx) error {
 	})
 }
 
+// ScanSeries 단일 시리즈 폴더/아카이브 재동기화
+// POST /api/v1/series/:id/scan
+func (h *LibraryHandler) ScanSeries(c *fiber.Ctx) error {
+	if middleware.GetUserRole(c) != model.RoleMaster {
+		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
+			"error": "master access required",
+		})
+	}
+
+	seriesID := c.Params("id")
+	if seriesID == "" {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+			"error": "series id is required",
+		})
+	}
+
+	res, err := h.scanner.ScanSeriesByID(h.appCtx, seriesID)
+	if err != nil {
+		if errors.Is(err, scanner.ErrSeriesNotFound) || errors.Is(err, scanner.ErrSeriesPathNotFound) {
+			return c.Status(fiber.StatusNotFound).JSON(fiber.Map{
+				"error": err.Error(),
+			})
+		}
+		if errors.Is(err, scanner.ErrLibraryScanInProcess) {
+			return c.Status(fiber.StatusConflict).JSON(fiber.Map{
+				"error": err.Error(),
+			})
+		}
+		log.Printf("[ScanSeries] failed to scan series %s: %v", seriesID, err)
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
+			"error": "failed to scan series",
+		})
+	}
+
+	return c.JSON(fiber.Map{
+		"message": "series scan completed",
+		"result":  res,
+	})
+}
+
 func validateScanExcludes(excludes string) error {
 	patterns := strings.Split(excludes, ",")
 	for _, p := range patterns {

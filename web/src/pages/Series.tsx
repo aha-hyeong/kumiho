@@ -1,7 +1,7 @@
 import { useEffect, useState, useCallback, useMemo, useRef } from "react";
 import { useTranslation, Trans } from "react-i18next";
 import { useParams, Link, useNavigate, useLocation } from "react-router-dom";
-import { Folder } from "lucide-react";
+import { Folder, RefreshCw } from "lucide-react";
 import { shallow } from "zustand/shallow";
 import { Header } from "../components/headers/Header";
 import { SubHeader } from "../components/headers/SubHeader";
@@ -14,6 +14,8 @@ import { useLibraryStore } from "../stores/libraryStore";
 import { useAudioPlayerStore } from "../stores/audioPlayerStore";
 import { buildViewerRouteState } from "../utils/viewerRouteState";
 import { rememberReturnFocus, takeReturnFocus } from "../utils/returnFocus";
+import { stripDuplicateSeriesPrefix } from "../utils/titlePrefix";
+import { invalidateCachedLibrarySeries } from "../utils/librarySeriesCache";
 import { prefersReducedMotion } from "../utils/reducedMotion";
 import { findMissingNumberRanges } from "../utils/missingNumbers";
 import styles from "./Series.module.css";
@@ -59,6 +61,7 @@ export function SeriesPage() {
   const [progress, setProgress] = useState<ReadingProgress | undefined>(undefined);
   const [summary, setSummary] = useState<SeriesProgressSummary | undefined>(undefined);
   const [isLoading, setIsLoading] = useState(true);
+  const [isRescanning, setIsRescanning] = useState(false);
 
   // 사이드바 상태
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -95,6 +98,28 @@ export function SeriesPage() {
 
   const closeAlert = () => {
     setAlertModal((prev) => ({ ...prev, isOpen: false }));
+  };
+
+  const handleRescanSeries = async () => {
+    if (!id || isRescanning) return;
+    setIsRescanning(true);
+    try {
+      await seriesAPI.scan(id);
+      if (series?.library_id) {
+        invalidateCachedLibrarySeries(user?.id, series.library_id);
+      }
+      await loadData();
+      showAlert(t("series.alert.rescan_completed", { defaultValue: "시리즈 재동기화가 완료되었습니다." }), "info");
+    } catch (error: unknown) {
+      const status = (error as { response?: { status?: number } }).response?.status;
+      if (status === 409) {
+        showAlert(t("settings.libraries.toast.scan_running"), "info");
+      } else {
+        showAlert(t("series.alert.rescan_failed", { defaultValue: "시리즈 재동기화에 실패했습니다." }), "error");
+      }
+    } finally {
+      setIsRescanning(false);
+    }
   };
 
   // 볼륨 상세 페이지로 이동
@@ -416,6 +441,32 @@ export function SeriesPage() {
             : []),
           { label: seriesTitle },
         ]}
+        rightContent={
+          user?.role === "MASTER" && (
+            <button
+              type="button"
+              onClick={() => void handleRescanSeries()}
+              disabled={isRescanning}
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "0.4rem",
+                padding: "0.4rem 0.75rem",
+                borderRadius: "8px",
+                border: "1px solid rgba(255, 255, 255, 0.14)",
+                background: "rgba(255, 255, 255, 0.06)",
+                color: "inherit",
+                cursor: isRescanning ? "wait" : "pointer",
+                fontSize: "0.875rem",
+              }}
+            >
+              <RefreshCw size={15} />
+              {isRescanning
+                ? t("home.library.scan_in_progress")
+                : t("series.rescan", { defaultValue: "시리즈 재동기화" })}
+            </button>
+          )
+        }
       />
 
       {/* 볼륨 그리드 */}
@@ -533,7 +584,10 @@ export function SeriesPage() {
                     className={styles.volumeCardAnchor}
                   >
                     <SeriesCard
-                      item={volume}
+                      item={{
+                        ...volume,
+                        title: stripDuplicateSeriesPrefix(series.title, volume.title, series.path),
+                      }}
                       type="volume"
                       progressStyle="overlay"
                       extensionBadgePlacement="meta"

@@ -290,6 +290,7 @@ func newApp(ctx context.Context, cfg *config.Config) (*fiber.App, *scanner.Scann
 	series.Get("/:id", seriesHandler.GetSeries)
 	series.Patch("/:id", seriesHandler.UpdateSeries)
 	series.Post("/:id/reset-metadata", authMiddleware.MasterOnly(), seriesHandler.ResetSeriesMetadata)
+	series.Post("/:id/scan", authMiddleware.MasterOnly(), libraryHandler.ScanSeries)
 	series.Post("/:id/translate-description", authMiddleware.MasterOnly(), translationHandler.TranslateSeriesDescription)
 	series.Post("/:id/metadata/search", authMiddleware.MasterOnly(), metadataHandler.Search)
 	series.Post("/:id/metadata/fetch", authMiddleware.MasterOnly(), metadataHandler.Fetch)
