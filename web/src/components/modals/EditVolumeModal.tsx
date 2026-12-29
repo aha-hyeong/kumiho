@@ -208,7 +208,10 @@ export function EditVolumeModal({ isOpen, onClose, volume, series, onUpdate }: E
       {createPortal(
         <div
           className={styles.modalOverlay}
-          onClick={onClose}
+          onClick={(e) => {
+            e.stopPropagation();
+            onClose();
+          }}
         >
           <div
             className={styles.modalContent}
