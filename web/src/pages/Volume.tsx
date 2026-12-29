@@ -9,6 +9,7 @@ import { SeriesCard } from "../components/SeriesCard";
 import { SeriesInfoCard } from "../components/SeriesInfoCard";
 import { api, volumeAPI, downloadAPI, chapterAPI } from "../api/client";
 import { formatDuration } from "../utils/progressUtils";
+import { stripDuplicateSeriesPrefix } from "../utils/titlePrefix";
 import { buildViewerRouteState } from "../utils/viewerRouteState";
 import { initiateDownload } from "../utils/download";
 import { useAuthStore } from "../stores/authStore";
@@ -431,7 +432,10 @@ export function VolumePage() {
                 {subVolumes.map((vol) => (
                   <SeriesCard
                     key={vol.id}
-                    item={vol}
+                    item={{
+                      ...vol,
+                      title: stripDuplicateSeriesPrefix(series?.title, vol.title, series?.path),
+                    }}
                     type="volume"
                     progressStyle="overlay"
                     extensionBadgePlacement="meta"
@@ -514,7 +518,9 @@ export function VolumePage() {
                           />
                         )}
                       </span>
-                      <span className={styles.chapterTitle}>{chapter.title}</span>
+                      <span className={styles.chapterTitle}>
+                        {stripDuplicateSeriesPrefix(series?.title, chapter.title, series?.path)}
+                      </span>
                       <span className={styles.chapterPages}>
                         {chapter.has_audio && typeof chapter.duration === "number"
                           ? typeof chapterProgress?.current_time === "number"
