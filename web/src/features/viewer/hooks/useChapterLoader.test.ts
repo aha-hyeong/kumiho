@@ -245,4 +245,32 @@ describe("Viewer swipe settings initialization", () => {
     rerender({ chapterId: "a" }); await waitLoaded(result);
     expect(useViewerStore.getState().settings.swipeDirection).toBe("rtl");
   });
+
+  it("calls chapterAPI.analyze at most once per chapter even when zero-dimension pages remain and detects 1.28 wide scans", async () => {
+    const pagesWithOneMissing = [
+      { page_number: 1, width: 986, height: 769 },
+      { page_number: 2, width: 0, height: 0 },
+    ];
+    api.init.mockResolvedValueOnce({
+      data: {
+        ...initFor("ch-wide", "A").data,
+        pages: pagesWithOneMissing,
+      },
+    });
+    api.analyze.mockResolvedValue({ data: { analyzed_count: 1, total_pages: 2 } });
+    api.pages.mockResolvedValue({ data: { pages: pagesWithOneMissing } });
+
+    const { result } = renderHook(({ chapterId }) => useChapterLoader({ chapterId }), {
+      initialProps: { chapterId: "ch-wide" },
+    });
+    await waitLoaded(result);
+
+    await waitFor(() => expect(api.analyze).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(api.pages).toHaveBeenCalledTimes(1));
+
+    // Allow any follow-up microtasks/effects to settle and ensure no infinite loop occurs
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(api.analyze).toHaveBeenCalledTimes(1);
+    expect(result.current.pageMetaMap.get(1)?.isWide).toBe(true);
+  });
 });
