@@ -93,28 +93,43 @@ func (r *SeriesRepository) FindListByLibraryID(db database.Queryer, libraryID st
 
 // GetLibraryListETag computes a lightweight ETag fingerprint for GET /libraries/:id/series
 // so unchanged library lists can return 304 Not Modified without loading or serializing all cards.
-func (r *SeriesRepository) GetLibraryListETag(db database.Queryer, library *model.Library, userID string) (string, error) {
+func (r *SeriesRepository) GetLibraryListETag(db database.Queryer, library *model.Library, userID string, isMaster bool) (string, error) {
 	db = database.GetQueryer(db)
 
-	var seriesCount int
-	var maxSeriesUpdated, maxContentUpdated string
-	var sumThumbVersion int64
-	if library.Type == "SYSTEM" {
+	var seriesRevision string
+	if err := db.QueryRow(
+		`SELECT COALESCE((SELECT value FROM server_settings WHERE key = 'series_list_revision'), '0')`,
+	).Scan(&seriesRevision); err != nil {
+		return "", err
+	}
+
+	var originalTitleLocale string
+	if err := db.QueryRow(
+		`SELECT COALESCE((SELECT value FROM server_settings WHERE key = 'original_title_locale'), '')`,
+	).Scan(&originalTitleLocale); err != nil {
+		return "", err
+	}
+
+	var librariesState string
+	if err := db.QueryRow(
+		`SELECT COALESCE(GROUP_CONCAT(entry, ','), '')
+		 FROM (
+			 SELECT id || ':' || COALESCE(type, '') || ':' || COALESCE(library_type, '') || ':' ||
+			        COALESCE(original_title_override, 0) || ':' || COALESCE(updated_at, '') AS entry
+			 FROM libraries
+			 ORDER BY id
+		 )`,
+	).Scan(&librariesState); err != nil {
+		return "", err
+	}
+
+	allowedLibrariesState := "master"
+	if !isMaster {
 		if err := db.QueryRow(
-			`SELECT COUNT(*), COALESCE(MAX(s.updated_at), ''), COALESCE(MAX(s.last_content_updated_at), ''), COALESCE(SUM(s.thumbnail_version), 0)
-			 FROM series s
-			 JOIN user_bookmarks ub ON s.id = ub.series_id AND ub.user_id = ?`,
+			`SELECT COALESCE(GROUP_CONCAT(library_id, ','), '')
+			 FROM (SELECT library_id FROM user_libraries WHERE user_id = ? ORDER BY library_id)`,
 			userID,
-		).Scan(&seriesCount, &maxSeriesUpdated, &maxContentUpdated, &sumThumbVersion); err != nil {
-			return "", err
-		}
-	} else {
-		if err := db.QueryRow(
-			`SELECT COUNT(*), COALESCE(MAX(updated_at), ''), COALESCE(MAX(last_content_updated_at), ''), COALESCE(SUM(thumbnail_version), 0)
-			 FROM series
-			 WHERE library_id = ?`,
-			library.ID,
-		).Scan(&seriesCount, &maxSeriesUpdated, &maxContentUpdated, &sumThumbVersion); err != nil {
+		).Scan(&allowedLibrariesState); err != nil {
 			return "", err
 		}
 	}
@@ -153,16 +168,13 @@ func (r *SeriesRepository) GetLibraryListETag(db database.Queryer, library *mode
 	}
 
 	raw := fmt.Sprintf(
-		"v1|%s|%s|%s|%t|%d|%d|%s|%s|%d|%d|%s|%d|%s|%d|%s|%d|%s",
+		"v2|%s|%s|%s|%s|%s|%s|%d|%s|%d|%s|%d|%s|%d|%s",
 		library.ID,
 		library.Type,
-		library.LibraryType,
-		library.OriginalTitleOverride,
-		library.UpdatedAt.UnixNano(),
-		seriesCount,
-		maxSeriesUpdated,
-		maxContentUpdated,
-		sumThumbVersion,
+		seriesRevision,
+		originalTitleLocale,
+		librariesState,
+		allowedLibrariesState,
 		bookmarkCount,
 		maxBookmarkCreated,
 		progressCount,

@@ -750,6 +750,61 @@ func (r *VolumeRepository) CountByParentIDBatch(db database.Queryer, parentIDs [
 	return result, nil
 }
 
+// FindSeriesIDsWithFirstVolumeThumbnail returns series IDs whose first volume
+// (matching GetFirstVolume ordering) has a non-empty thumbnail_path.
+func (r *VolumeRepository) FindSeriesIDsWithFirstVolumeThumbnail(db database.Queryer, seriesIDs []string) (map[string]bool, error) {
+	db = database.GetQueryer(db)
+	result := make(map[string]bool)
+	if len(seriesIDs) == 0 {
+		return result, nil
+	}
+
+	const batchSize = 900
+	for start := 0; start < len(seriesIDs); start += batchSize {
+		end := start + batchSize
+		if end > len(seriesIDs) {
+			end = len(seriesIDs)
+		}
+		chunk := seriesIDs[start:end]
+		placeholders := strings.TrimRight(strings.Repeat("?,", len(chunk)), ",")
+		query := fmt.Sprintf(`
+			WITH RankedVolumes AS (
+				SELECT series_id, thumbnail_path,
+				       ROW_NUMBER() OVER (PARTITION BY series_id ORDER BY volume_number, id) AS rn
+				FROM volumes
+				WHERE series_id IN (%s)
+			)
+			SELECT series_id
+			FROM RankedVolumes
+			WHERE rn = 1 AND thumbnail_path IS NOT NULL AND TRIM(thumbnail_path) != ''
+		`, placeholders)
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			args[i] = id
+		}
+
+		rows, err := db.Query(query, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var seriesID string
+			if scanErr := rows.Scan(&seriesID); scanErr != nil {
+				_ = rows.Close()
+				return nil, scanErr
+			}
+			result[seriesID] = true
+		}
+		if rowsErr := rows.Err(); rowsErr != nil {
+			_ = rows.Close()
+			return nil, rowsErr
+		}
+		_ = rows.Close()
+	}
+
+	return result, nil
+}
+
 // GetDistinctExtensions 시리즈 내 모든 볼륨의 고유한 확장자 목록 조회
 func (r *VolumeRepository) GetDistinctExtensions(db database.Queryer, seriesID string) ([]string, error) {
 	db = database.GetQueryer(db)

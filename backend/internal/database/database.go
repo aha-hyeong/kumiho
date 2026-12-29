@@ -43,7 +43,7 @@ func Connect(dbPath string) error {
 	}
 
 	var err error
-	DB, err = sql.Open("sqlite3", dbPath+"?_foreign_keys=on&_busy_timeout=30000&_journal_mode=WAL&_synchronous=NORMAL&_cache_size=-64000")
+	DB, err = sql.Open("sqlite3", dbPath+"?_foreign_keys=on&_busy_timeout=30000&_journal_mode=WAL&_synchronous=NORMAL&_cache_size=-16000")
 	if err != nil {
 		return fmt.Errorf("failed to open database: %w", err)
 	}
@@ -52,6 +52,9 @@ func Connect(dbPath string) error {
 	if err := DB.Ping(); err != nil {
 		return fmt.Errorf("failed to ping database (ensure the database directory is writable and the file path is correct): %w", err)
 	}
+
+	// WAL 체크포인트 후 파일 크기 상한 제한 (64MB)
+	_, _ = DB.Exec("PRAGMA journal_size_limit = 67108864")
 
 	// 마이그레이션 실행
 	if err := Migrate(); err != nil {

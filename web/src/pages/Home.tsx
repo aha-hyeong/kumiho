@@ -9,7 +9,7 @@ import { HorizontalDragScroll } from "../components/common/HorizontalDragScroll"
 import { Sidebar } from "../components/Sidebar";
 import { SeriesCard } from "../components/SeriesCard";
 import type { Series, Volume, LibraryType } from "../types/series";
-import { parseSupportedExtension, type ExtensionBadge } from "../utils/extension";
+import { normalizeExtensionBadge, parseSupportedExtension, type ExtensionBadge } from "../utils/extension";
 import styles from "./Home.module.css";
 
 interface RecentProgress {
@@ -136,7 +136,7 @@ export function HomePage() {
           const preResolvedMap: Partial<Record<string, ExtensionBadge>> = {};
           const unresolvedIds: string[] = [];
           for (const item of series) {
-            const parsed = parseSupportedExtension(item.extension);
+            const parsed = normalizeExtensionBadge(item.extension) ?? parseSupportedExtension(item.extension);
             if (parsed) {
               preResolvedMap[item.id] = parsed;
             } else {

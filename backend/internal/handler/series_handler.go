@@ -191,10 +191,10 @@ func (h *SeriesHandler) ListByLibrary(c *fiber.Ctx) error {
 		})
 	}
 
-	if etag, etagErr := h.seriesRepo.GetLibraryListETag(nil, library, userID); etagErr == nil && etag != "" {
+	if etag, etagErr := h.seriesRepo.GetLibraryListETag(nil, library, userID, role == model.RoleMaster); etagErr == nil && etag != "" {
 		c.Set("ETag", etag)
 		c.Set("Cache-Control", "private, no-cache")
-		if strings.TrimSpace(c.Get("If-None-Match")) == etag {
+		if etagMatches(c.Get("If-None-Match"), etag) {
 			return c.SendStatus(fiber.StatusNotModified)
 		}
 	}
@@ -226,6 +226,22 @@ func (h *SeriesHandler) ListByLibrary(c *fiber.Ctx) error {
 	return c.JSON(fiber.Map{
 		"series": seriesList,
 	})
+}
+
+// etagMatches performs RFC 9110 weak ETag comparison so proxies/CDNs that
+// weaken strong ETags during gzip/brotli compression still hit 304 Not Modified.
+func etagMatches(ifNoneMatch, currentETag string) bool {
+	if ifNoneMatch == "" || currentETag == "" {
+		return false
+	}
+	target := strings.TrimPrefix(strings.TrimSpace(currentETag), "W/")
+	for _, part := range strings.Split(ifNoneMatch, ",") {
+		candidate := strings.TrimSpace(part)
+		if candidate == "*" || strings.TrimPrefix(candidate, "W/") == target {
+			return true
+		}
+	}
+	return false
 }
 
 // stripSeriesListDescriptions 목록 응답에서 길이가 큰 설명 필드를 비운다.

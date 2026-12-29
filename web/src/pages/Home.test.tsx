@@ -166,4 +166,14 @@ describe("HomePage", () => {
     fireEvent.click(screen.getByText("새 시리즈"));
     await waitFor(() => expect(mocks.getHomeMock).toHaveBeenCalledTimes(6));
   });
+
+  it("skips extensions batch lookup when series already carries a DB extension like CBZ", async () => {
+    mocks.getHomeMock.mockImplementation((section: string) => Promise.resolve({ data: {
+      updated_series: section === "updated" ? [{ id: "s-cbz", title: "만화", extension: "CBZ" }] : [],
+      liked_series: [],
+    } }));
+    render(<HomePage />);
+    await waitFor(() => expect(screen.getByText("만화")).toHaveAttribute("data-badge", "CBZ"));
+    expect(mocks.getExtensionsBatchMock).not.toHaveBeenCalled();
+  });
 });

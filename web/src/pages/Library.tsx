@@ -23,7 +23,7 @@ import {
 } from "../utils/librarySeries";
 import { rememberReturnFocus, takeReturnFocus } from "../utils/returnFocus";
 import { prefersReducedMotion } from "../utils/reducedMotion";
-import { getCachedLibrarySeries, setCachedLibrarySeries } from "../utils/librarySeriesCache";
+import { getCachedLibrarySeries, invalidateCachedLibrarySeries, setCachedLibrarySeries } from "../utils/librarySeriesCache";
 import styles from "./Library.module.css";
 
 const POLL_INTERVAL_MS = 3000;
@@ -41,6 +41,8 @@ const INDEX_SCROLLBAR_MIN_THUMB_PX = 28;
 export function LibraryPage() {
   const { id } = useParams<{ id: string }>();
   const { t } = useTranslation();
+  const tRef = useRef(t);
+  tRef.current = t;
 
   const { fetchLibraries, triggerRefresh, refreshKey } = useLibraryStore();
   const currentLibraryScanStatus = useLibraryStore(
@@ -112,6 +114,11 @@ export function LibraryPage() {
     }
     return { groupedSeriesList: groups, groupStartIndexMap: startMap };
   }, [sortedSeriesList]);
+
+  const orderedSeriesList = useMemo(
+    () => groupedSeriesList.flatMap((group) => group.items),
+    [groupedSeriesList],
+  );
 
   const visibleGroupedSeriesList = useMemo(() => {
     if (sortedSeriesList.length <= visibleSeriesCount) {
@@ -201,13 +208,23 @@ export function LibraryPage() {
         if (currentLoad === loadSequenceRef.current) {
           if (status === 404) {
             // 라이브러리 정보 또는 시리즈 목록이 404면 "라이브러리 없음" 화면으로 보낸다.
+            invalidateCachedLibrarySeries(user?.id, id);
             setLibrary(null);
             setSeriesList([]);
             setLoadFailed(false);
-          } else {
-            // 같은 라이브러리의 백그라운드 갱신 실패는 기존 목록을 유지하고,
-            // 목록이 비어 있을 때만 재시도 안내를 띄운다.
+          } else if (status === 403) {
+            // 권한이 사라진 라이브러리는 캐시와 목록을 즉시 비우고 안내를 띄운다.
+            invalidateCachedLibrarySeries(user?.id, id);
+            setLibrary(null);
+            setSeriesList([]);
             setLoadFailed(true);
+          } else {
+            // 같은 라이브러리의 백그라운드 갱신 실패는 기존 목록을 유지하되
+            // 캐시된 화면 위에도 갱신 실패 안내를 표시한다.
+            setLoadFailed(true);
+            if (cached) {
+              setStatus({ type: "error", message: tRef.current("home.library.load_failed") });
+            }
           }
         }
       } finally {
@@ -252,7 +269,7 @@ export function LibraryPage() {
         target.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "center" });
         return;
       }
-      const targetIndex = sortedSeriesList.findIndex((s) => s.id === seriesId);
+      const targetIndex = orderedSeriesList.findIndex((s) => s.id === seriesId);
       if (targetIndex >= 0 && targetIndex >= visibleSeriesCount) {
         pendingReturnSeriesIdRef.current = seriesId;
         setVisibleSeriesCount(targetIndex + VISIBLE_SERIES_BATCH_SIZE);
@@ -262,7 +279,7 @@ export function LibraryPage() {
     });
 
     return () => window.cancelAnimationFrame(frameId);
-  }, [id, isLoading, seriesList, sortedSeriesList, visibleSeriesCount]);
+  }, [id, isLoading, seriesList, orderedSeriesList, visibleSeriesCount]);
 
   useEffect(() => {
     if (visibleSeriesCount >= sortedSeriesList.length) return;
