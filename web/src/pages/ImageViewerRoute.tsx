@@ -110,12 +110,31 @@ export function ImageViewerRoute({ loaderData }: { loaderData: UseChapterLoaderR
   const viewerContentRef = useRef<HTMLDivElement>(null);
   const isRestoreSettled = settledRestoreChapterId === chapterId;
 
-  // subPage 초기화/재계산: 챕터/페이지/모드/방향/메타 변경 시 일관 처리
+  const prevSubPageContextKeyRef = useRef<string | null>(null);
+
+  // subPage 초기화/재계산: 챕터/모드/방향 변경 시 초기화하고,
+  // pageMetaMap 갱신이나 이전/다음 페이지 이동으로 이미 설정된 subPage("left"/"right")는 덮어쓰지 않는다.
   useLayoutEffect(() => {
-    if (settings.readingMode === "single") {
-      setSubPage(getInitialSubPage(currentPage, pageMetaMap, settings.readingDirection));
-    } else {
+    const contextKey = `${chapterId ?? ""}:${settings.readingMode}:${settings.readingDirection}`;
+    const isContextChanged = prevSubPageContextKeyRef.current !== contextKey;
+    prevSubPageContextKeyRef.current = contextKey;
+
+    if (settings.readingMode !== "single") {
       setSubPage(null);
+      return;
+    }
+
+    const initialSubPage = getInitialSubPage(currentPage, pageMetaMap, settings.readingDirection);
+    if (isContextChanged) {
+      setSubPage(initialSubPage);
+      return;
+    }
+
+    const currentSubPage = useViewerStore.getState().subPage;
+    if (initialSubPage === null) {
+      if (currentSubPage !== null) setSubPage(null);
+    } else if (currentSubPage === null) {
+      setSubPage(initialSubPage);
     }
   }, [chapterId, currentPage, settings.readingMode, settings.readingDirection, pageMetaMap, setSubPage]);
 

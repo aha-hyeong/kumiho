@@ -72,6 +72,8 @@ export function useChapterLoader({ chapterId }: UseChapterLoaderParams): UseChap
 
   // 볼륨 ID Ref
   const volumeIdRef = useRef<string | null>(null);
+  // 챕터별 자동 이미지 분석은 1회만 수행 (분석 실패 페이지가 남아 무한 루프 도는 것 방지)
+  const analyzedChapterIdRef = useRef<string | null>(null);
   // page_count <= 0 (예: 0=미확정/빈 문서, -1=PDF 페이지 수 추출 실패 sentinel)인 경우
   // "last" 페이지는 안전하게 1페이지로 폴백한다.
   const resolveLastPage = (pageCount: number) => {
@@ -485,10 +487,12 @@ export function useChapterLoader({ chapterId }: UseChapterLoaderParams): UseChap
   // 세로 모드 -> 다른 모드로 변경 시 이미지 분석 로직
   useEffect(() => {
     if (isLoading || !chapterId || settings.readingMode === "vertical") return;
+    if (analyzedChapterIdRef.current === chapterId) return;
 
     const hasIncompleteMeta = pageMeta.some((p) => p.width === 0 || p.height === 0);
     if (!hasIncompleteMeta) return;
 
+    analyzedChapterIdRef.current = chapterId;
     console.log("[ChapterLoader] 모드 변경 감지(vertical -> non-vertical), 메타데이터 재분석 시도...");
 
     // 분석 API 호출
