@@ -147,7 +147,7 @@ export function SettingsPage() {
                   onClick={() => {
                     const nextParams = new URLSearchParams(searchParams);
                     nextParams.set("tab", tab.id);
-                    setSearchParams(nextParams);
+                    setSearchParams(nextParams, { replace: true });
                   }}
                 >
                   <Icon size={18} />
