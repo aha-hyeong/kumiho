@@ -30,7 +30,7 @@ func SplitZipEntryPath(fullPath string) (string, string, bool) {
 
 func isArchiveImageExt(ext string) bool {
 	switch strings.ToLower(ext) {
-	case ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".avif":
+	case ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".avif", ".tif", ".tiff":
 		return true
 	default:
 		return false

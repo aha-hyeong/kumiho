@@ -482,6 +482,23 @@ func (h *ImageHandler) GetPageImage(c *fiber.Ctx) error {
 	return c.Send(imageData)
 }
 
+// normalizeImageForBrowser는 브라우저가 직접 렌더링하지 못하는 TIFF 이미지를
+// 무손실 PNG로 변환하여 반환한다.
+func normalizeImageForBrowser(data []byte, contentType string) ([]byte, string) {
+	if contentType != "image/tiff" {
+		return data, contentType
+	}
+	img, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return data, contentType
+	}
+	var buf bytes.Buffer
+	if err := imaging.Encode(&buf, img, imaging.PNG); err != nil {
+		return data, contentType
+	}
+	return buf.Bytes(), "image/png"
+}
+
 // readImageFromDisk 디스크에서 이미지 읽기
 func (h *ImageHandler) readImageFromDisk(imagePath string) ([]byte, string, error) {
 	data, err := os.ReadFile(imagePath)
@@ -490,6 +507,7 @@ func (h *ImageHandler) readImageFromDisk(imagePath string) ([]byte, string, erro
 	}
 
 	contentType := getContentType(imagePath)
+	data, contentType = normalizeImageForBrowser(data, contentType)
 	return data, contentType, nil
 }
 
@@ -515,6 +533,7 @@ func (h *ImageHandler) readImageFromArchive(archivePath, imagePath string) ([]by
 			}
 
 			contentType := getContentType(imagePath)
+			data, contentType = normalizeImageForBrowser(data, contentType)
 			return data, contentType, nil
 		}
 	}
@@ -1095,6 +1114,8 @@ func getContentType(filename string) string {
 		return "image/webp"
 	case ".bmp":
 		return "image/bmp"
+	case ".tif", ".tiff":
+		return "image/tiff"
 	case ".svg":
 		return "image/svg+xml"
 	default:
