@@ -66,7 +66,8 @@ export function useViewerSync({
           await viewerAPI.start({ series_id: seriesId || "", chapter_id: chapterId });
         } catch (err) {
           console.error(`[ViewerSync] Failed to notify viewer start (attempt ${attempt}):`, err);
-          if (attempt < 3) {
+          // 이미 닫은 뷰어가 다시 등록하면 그사이 다른 기기에서 연 뷰어를 닫아 버린다.
+          if (attempt < 3 && activeChapterIdRef.current) {
             await startWithRetry(attempt + 1);
           }
         }
