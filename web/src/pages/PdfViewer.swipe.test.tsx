@@ -17,7 +17,7 @@ it("forwards swipe direction from PdfViewer settings to the native PDF renderer"
     chapterId: "pdf", seriesId: "A", chapterTitle: "PDF", currentPage: 1, totalPages: 3,
     isUIVisible: false, isSettingsOpen: false, isFullscreen: false, isIncognito: false,
     bgmInfo: null, isBgmPlaying: false, tocItems: [], serverProgress: null, terminatedInfo: { isOpen: false, reason: "" },
-    showPageJump: false, showSyncModal: false, showTOC: false, nextChapterId: null,
+    showPageJump: false, showSyncModal: false, showTOC: false,
     audioRef: { current: null }, showZoomControls: false, zoomPercent: 100, isChapterListOpen: false,
     sessionForceLogoutTitle: "Session ended",
     onBack: noop, onToggleFullscreen: noop, onToggleSettings: noop, onToggleBgm: noop, onToggleTOC: noop,

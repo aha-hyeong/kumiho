@@ -632,7 +632,6 @@ export function ImageViewerRoute({ loaderData }: { loaderData: UseChapterLoaderR
             isUIVisible={isUIVisible}
             readingMode={settings.readingMode}
             pageOffset={settings.pageOffset}
-            nextChapterId={nextChapterId}
             onPrev={() => {
               if (settings.readingMode !== "vertical" && animationRef.current) animationRef.current.animatePrev();
               else void handlePrev();

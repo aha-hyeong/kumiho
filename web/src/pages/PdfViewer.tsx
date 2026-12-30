@@ -43,7 +43,6 @@ interface PdfViewerProps {
     current_page: number;
   } | null;
   terminatedInfo: { isOpen: boolean; reason: string };
-  nextChapterId: string | null;
   audioRef: React.RefObject<HTMLAudioElement | null>;
   animationRef?: React.RefObject<ViewerAnimationHandles>;
   showZoomControls: boolean;
@@ -107,7 +106,6 @@ export function PdfViewer({
   tocItems,
   serverProgress,
   terminatedInfo,
-  nextChapterId,
   audioRef,
   onBack,
   onToggleFullscreen,
@@ -269,7 +267,6 @@ export function PdfViewer({
         isUIVisible={isUIVisible}
         readingMode={settings.readingMode}
         pageOffset={settings.pageOffset}
-        nextChapterId={nextChapterId}
         onPrev={onPrev}
         onNext={onNext}
         onGoToPage={onGoToPage}

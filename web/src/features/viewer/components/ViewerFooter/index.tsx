@@ -19,7 +19,6 @@ interface ViewerFooterProps {
   isUIVisible: boolean;
   readingMode: ReadingMode;
   pageOffset: number;
-  nextChapterId: string | null;
   onPrev: () => void;
   onNext: () => void;
   onGoToPage: (page: number) => void;
@@ -39,7 +38,6 @@ export function ViewerFooter({
   isUIVisible,
   readingMode,
   pageOffset,
-  nextChapterId,
   onPrev,
   onNext,
   onGoToPage,
@@ -289,7 +287,6 @@ export function ViewerFooter({
           type="button"
           className={`${styles.navBtn} ${styles.nextPageBtn}`}
           onClick={onNext}
-          disabled={currentPage >= totalPages && !nextChapterId}
           aria-label="다음 페이지로 이동"
         >
           <ChevronRight size={20} />
