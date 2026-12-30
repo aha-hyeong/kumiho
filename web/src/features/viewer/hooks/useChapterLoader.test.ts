@@ -327,4 +327,46 @@ describe("Viewer page size analysis", () => {
     expect(result.current.pageMetaMap.get(2)?.width).toBe(900);
     expect(api.analyze).toHaveBeenCalledTimes(1);
   });
+
+  it("drops a late result of an earlier visit to the same chapter", async () => {
+    let finishOldPages!: () => void;
+    api.init.mockImplementation((id: string) => Promise.resolve(initWithPages(id, id === "a" ? unreadable : measured)));
+    api.pages.mockReturnValueOnce(new Promise((resolve) => {
+      finishOldPages = () => resolve({ data: { pages: unreadable } });
+    })).mockResolvedValue({ data: { pages: measured } });
+    const { result, rerender } = renderHook(({ chapterId }) => useChapterLoader({ chapterId }), { initialProps: { chapterId: "a" } });
+    await waitLoaded(result);
+    await waitFor(() => expect(api.pages).toHaveBeenCalledTimes(1));
+
+    rerender({ chapterId: "b" });
+    await waitFor(() => expect(result.current.chapter?.id).toBe("b"));
+    await waitLoaded(result);
+    rerender({ chapterId: "a" });
+    await waitFor(() => expect(result.current.chapter?.id).toBe("a"));
+    await waitLoaded(result);
+    await waitFor(() => expect(result.current.pageMetaMap.get(2)?.width).toBe(900));
+    finishOldPages();
+    await settle();
+    expect(result.current.pageMetaMap.get(2)?.width).toBe(900);
+  });
+
+  it("keeps the next chapter's sizes when the analysis of the previous one fails late", async () => {
+    let failAnalyze!: () => void;
+    setMode("single");
+    api.init.mockImplementation((id: string) => Promise.resolve(initWithPages(id, id === "a" ? unreadable : measured)));
+    api.analyze.mockReturnValueOnce(new Promise((_, reject) => {
+      failAnalyze = () => reject(new Error("offline"));
+    }));
+    const { result, rerender } = renderHook(({ chapterId }) => useChapterLoader({ chapterId }), { initialProps: { chapterId: "a" } });
+    await waitFor(() => expect(api.analyze).toHaveBeenCalledTimes(1));
+    expect(result.current.isLoading).toBe(true);
+
+    rerender({ chapterId: "b" });
+    await waitFor(() => expect(result.current.chapter?.id).toBe("b"));
+    await waitLoaded(result);
+    failAnalyze();
+    await settle();
+    expect(result.current.pageMetaMap.get(2)?.width).toBe(900);
+    expect(api.analyze).toHaveBeenCalledTimes(1);
+  });
 });
