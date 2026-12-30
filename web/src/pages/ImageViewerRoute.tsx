@@ -47,7 +47,6 @@ import {
   getDisplayPages,
   getPrevTargetPage,
   getNextTargetPage,
-  getInitialSubPage,
   getNextNavState,
   getPrevNavState,
 } from "../utils/pageCalculator";
@@ -67,7 +66,6 @@ export function ImageViewerRoute({ loaderData }: { loaderData: UseChapterLoaderR
     isSettingsOpen,
     isFullscreen,
     settings,
-    goToPage,
     toggleSettings,
     closeSettings,
     setFullscreen,
@@ -118,22 +116,6 @@ export function ImageViewerRoute({ loaderData }: { loaderData: UseChapterLoaderR
     readingDirection: settings.readingDirection,
     pageMetaMap,
   });
-
-  // goToPage 래퍼: 페이지 점프 시 wide 이미지면 subPage도 설정
-  const goToPageWithSubPage = useCallback(
-    (page: number) => {
-      goToPage(page);
-      if (settings.readingMode === "single") {
-        setSubPage(getInitialSubPage(page, pageMetaMap, settings.readingDirection));
-      } else if (settings.readingMode === "vertical") {
-        const pageEl = document.getElementById(`page-${page}`);
-        if (pageEl) {
-          pageEl.scrollIntoView({ block: "start" });
-        }
-      }
-    },
-    [goToPage, setSubPage, settings.readingMode, settings.readingDirection, pageMetaMap],
-  );
 
   // 인접 챕터 탐색
   const {
@@ -362,7 +344,16 @@ export function ImageViewerRoute({ loaderData }: { loaderData: UseChapterLoaderR
   const [isChapterListOpen, setIsChapterListOpen] = useState(false);
 
   // 네비게이션
-  const { handleNext, handlePrev, handleBack, showNextHint, showPrevHint, canGoNextChapter, canGoPrevChapter } = useViewerNavigation({
+  const {
+    goToPage,
+    handleNext,
+    handlePrev,
+    handleBack,
+    showNextHint,
+    showPrevHint,
+    canGoNextChapter,
+    canGoPrevChapter,
+  } = useViewerNavigation({
     currentPage,
     totalPages,
     readingMode: settings.readingMode,
@@ -640,7 +631,7 @@ export function ImageViewerRoute({ loaderData }: { loaderData: UseChapterLoaderR
               if (settings.readingMode !== "vertical" && animationRef.current) animationRef.current.animateNext();
               else void handleNext();
             }}
-            onGoToPage={goToPageWithSubPage}
+            onGoToPage={goToPage}
             onPageJumpClick={() => setShowPageJump(true)}
             onReadingModeChange={handleReadingModeChange}
             onTogglePageOffset={togglePageOffset}
@@ -669,7 +660,7 @@ export function ImageViewerRoute({ loaderData }: { loaderData: UseChapterLoaderR
             show={showPageJump}
             totalPages={totalPages}
             onClose={() => setShowPageJump(false)}
-            onJump={goToPageWithSubPage}
+            onJump={goToPage}
           />
 
           {/* 챕터 이동 힌트 */}

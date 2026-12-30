@@ -46,6 +46,7 @@ interface UseViewerNavigationParams {
 }
 
 interface UseViewerNavigationReturn {
+  goToPage: (page: number) => void;
   handleNext: () => Promise<void>;
   handlePrev: () => Promise<void>;
   handleBack: () => void;
@@ -89,7 +90,7 @@ export function useViewerNavigation({
 }: UseViewerNavigationParams): UseViewerNavigationReturn {
   const navigate = useNavigate();
   const location = useLocation();
-  const { goToPage } = useViewerStore();
+  const { goToPage: setPage } = useViewerStore();
   const viewerFrom = typeof location.state?.from === "string" ? location.state.from : undefined;
   const routeIsIncognito = location.state?.isIncognito === true;
 
@@ -140,6 +141,20 @@ export function useViewerNavigation({
     }
     return currentPage <= 1;
   }, [currentPage, totalPages, readingMode, readingDirection, pageMetaMap, subPage, prevChapterId]);
+
+  // 쪽 번호와 화면을 함께 옮긴다. 펼침 페이지는 첫 반쪽부터 보여 주고, 세로 보기는 그 쪽으로 스크롤한다.
+  // (세로 보기의 PDF는 PdfChapterViewer가 쪽 번호를 보고 스스로 스크롤한다.)
+  const goToPage = useCallback(
+    (page: number) => {
+      setPage(page);
+      if (readingMode === "single") {
+        setSubPage(getInitialSubPage(page, pageMetaMap, readingDirection));
+      } else if (readingMode === "vertical") {
+        document.getElementById(`page-${page}`)?.scrollIntoView({ block: "start" });
+      }
+    },
+    [setPage, setSubPage, readingMode, readingDirection, pageMetaMap],
+  );
 
   // 다음 페이지/챕터 핸들러
   const handleNext = useCallback(async () => {
@@ -272,15 +287,6 @@ export function useViewerNavigation({
     routeIsIncognito,
   ]);
 
-  // Home/End: 펼침 페이지로 가면 첫 반쪽부터 보여 준다.
-  const jumpToPage = useCallback(
-    (page: number) => {
-      goToPage(page);
-      if (readingMode === "single") setSubPage(getInitialSubPage(page, pageMetaMap, readingDirection));
-    },
-    [goToPage, readingMode, readingDirection, pageMetaMap, setSubPage],
-  );
-
   // 뒤로가기
   const handleBack = useCallback(() => {
     saveProgress();
@@ -372,11 +378,11 @@ export function useViewerNavigation({
           break;
         case "Home":
           e.preventDefault();
-          jumpToPage(1);
+          goToPage(1);
           break;
         case "End":
           e.preventDefault();
-          jumpToPage(totalPages);
+          goToPage(totalPages);
           break;
         case "Escape":
           if (isSettingsOpen) {
@@ -397,7 +403,7 @@ export function useViewerNavigation({
     keyboardDirection,
     handleNext,
     handlePrev,
-    jumpToPage,
+    goToPage,
     totalPages,
     isSettingsOpen,
     closeSettings,
@@ -409,6 +415,7 @@ export function useViewerNavigation({
   ]);
 
   return {
+    goToPage,
     handleNext,
     handlePrev,
     handleBack,
