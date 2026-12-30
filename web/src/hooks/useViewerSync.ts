@@ -31,6 +31,7 @@ export function useViewerSync({
     reason: "",
   });
   const hasStarted = useRef(false);
+  const startPromiseRef = useRef<Promise<void> | null>(null);
   const initializedChapterKeyRef = useRef<string | null>(null);
   const resumeCheckInFlightRef = useRef(false);
   const currentPageRef = useRef(currentPage);
@@ -70,7 +71,7 @@ export function useViewerSync({
         }
       };
 
-      startWithRetry(1);
+      startPromiseRef.current = startWithRetry(1);
     }
   }, [seriesId, chapterId]);
 
@@ -97,6 +98,8 @@ export function useViewerSync({
     lastResumeCheckAtRef.current = now;
     resumeCheckInFlightRef.current = true;
     try {
+      // start가 소유권을 가져오기 전에 검증하면 방금 연 뷰어가 409로 닫힌다.
+      await startPromiseRef.current;
       await viewerAPI.resumeCheck({
         series_id: seriesId || "",
         chapter_id: chapterId,
