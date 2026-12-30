@@ -33,6 +33,7 @@ export function useViewerSync({
   const hasStarted = useRef(false);
   const startPromiseRef = useRef<Promise<void> | null>(null);
   const initializedChapterKeyRef = useRef<string | null>(null);
+  const activeChapterIdRef = useRef<string | null>(null);
   const resumeCheckInFlightRef = useRef(false);
   const currentPageRef = useRef(currentPage);
   const lastResumeCheckAtRef = useRef(0);
@@ -100,6 +101,8 @@ export function useViewerSync({
     try {
       // start가 소유권을 가져오기 전에 검증하면 방금 연 뷰어가 409로 닫힌다.
       await startPromiseRef.current;
+      // 기다리는 동안 뷰어를 닫았거나 챕터를 바꿨으면 서버의 기록을 이전 챕터로 되돌리지 않는다.
+      if (activeChapterIdRef.current !== chapterId) return;
       await viewerAPI.resumeCheck({
         series_id: seriesId || "",
         chapter_id: chapterId,
@@ -119,6 +122,7 @@ export function useViewerSync({
 
   useEffect(() => {
     if (!chapterId) return;
+    activeChapterIdRef.current = chapterId;
 
     // 뷰어가 준비되는 즉시 1회 검증 (모바일 복귀 이벤트 누락 보완)
     void runResumeCheck({ force: true });
@@ -151,6 +155,7 @@ export function useViewerSync({
     window.addEventListener("touchstart", onTouchStart, { passive: true });
 
     return () => {
+      activeChapterIdRef.current = null;
       window.clearInterval(intervalId);
       document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener("focus", onFocus);
