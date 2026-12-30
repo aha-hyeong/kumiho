@@ -9,7 +9,13 @@ import { buildViewerRouteState } from "../../../utils/viewerRouteState";
 import { rememberViewerReturnFocus } from "../../../utils/returnFocus";
 import type { PageMeta } from "../types";
 import type { ReadingDirection, ReadingMode, SubPage } from "../../../stores/viewerStore";
-import { getDisplayPages, getNextNavState, getPrevNavState } from "../../../utils/pageCalculator";
+import {
+  getDisplayPages,
+  getNextNavState,
+  getNextTargetPage,
+  getPrevNavState,
+  getPrevTargetPage,
+} from "../../../utils/pageCalculator";
 
 import type { ViewerAnimationHandles } from "../types";
 
@@ -153,21 +159,7 @@ export function useViewerNavigation({
     }
 
     if (!isAtLastPage) {
-      // 2장 보기 모드일 때 오프셋 설정에 따라 이동 간격(step) 계산
-      let step = 1;
-      if (readingMode === "double") {
-        // wide 페이지 체크
-        const currentMeta = pageMetaMap.get(currentPage);
-        const nextMeta = pageMetaMap.get(currentPage + 1);
-
-        if (currentMeta?.isWide || nextMeta?.isWide) {
-          step = 1;
-        } else {
-          // 기본 이동 간격 계산
-          step = pageOffset === 1 && currentPage === 1 ? 1 : 2;
-        }
-      }
-      goToPage(currentPage + step);
+      goToPage(getNextTargetPage({ currentPage, totalPages, readingMode, pageOffset, pageMetaMap }));
     } else {
       // 마지막 페이지
       // 마지막 펼침면의 진행도·완독 처리를 위해 기준 페이지도 끝으로 맞춘다.
@@ -235,21 +227,7 @@ export function useViewerNavigation({
     }
 
     if (currentPage > 1) {
-      // 2장 보기 모드일 때 오프셋 설정에 따라 이동 간격(step) 계산
-      let step = 1;
-      if (readingMode === "double") {
-        // wide 페이지 체크
-        const currentMeta = pageMetaMap.get(currentPage);
-        const prevMeta = pageMetaMap.get(currentPage - 1);
-
-        if (currentMeta?.isWide || prevMeta?.isWide) {
-          step = 1;
-        } else {
-          // 기본 이동 간격 계산
-          step = pageOffset === 1 && currentPage === 2 ? 1 : 2;
-        }
-      }
-      goToPage(currentPage - step);
+      goToPage(getPrevTargetPage({ currentPage, totalPages, readingMode, pageOffset, pageMetaMap }));
     } else {
       // 첫 페이지
       if (showPrevHint && prevChapterId) {

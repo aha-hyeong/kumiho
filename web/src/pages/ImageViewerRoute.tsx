@@ -444,28 +444,23 @@ export function ImageViewerRoute({ loaderData }: { loaderData: UseChapterLoaderR
   });
 
   // 이전 뷰의 '기준 페이지'를 구하고 그 페이지의 디스플레이 셋을 구함
-  const prevTargetPage = getPrevTargetPage(currentPage, settings.readingMode, pageMetaMap);
+  const pageLayout = {
+    currentPage,
+    totalPages,
+    readingMode: settings.readingMode,
+    pageOffset: settings.pageOffset,
+    pageMetaMap,
+  };
+  const prevTargetPage = getPrevTargetPage(pageLayout);
   let prevDisplayPages =
     prevTargetPage !== -1
-      ? getDisplayPages({
-          currentPage: prevTargetPage,
-          totalPages,
-          readingMode: settings.readingMode,
-          pageOffset: settings.pageOffset,
-          pageMetaMap: pageMetaMap,
-        })
+      ? getDisplayPages({ ...pageLayout, currentPage: prevTargetPage })
       : [];
 
-  const nextTargetPage = getNextTargetPage(currentPage, totalPages, settings.readingMode, pageMetaMap);
+  const nextTargetPage = getNextTargetPage(pageLayout);
   let nextDisplayPages =
     nextTargetPage !== -1
-      ? getDisplayPages({
-          currentPage: nextTargetPage,
-          totalPages,
-          readingMode: settings.readingMode,
-          pageOffset: settings.pageOffset,
-          pageMetaMap,
-        })
+      ? getDisplayPages({ ...pageLayout, currentPage: nextTargetPage })
       : [];
 
   // single 모드 스프레드 분할: 애니메이션 미리보기용 subPage 및 displayPages 계산

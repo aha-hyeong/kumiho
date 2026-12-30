@@ -47,8 +47,9 @@ function Harness({ mode = "single", direction = "ltr", offset = 0, wide = [], ch
   const ref = useRef<ViewerAnimationHandles>(null);
   const meta = new Map<number, PageMeta>(wide.map((p) => [p, { pageNumber: p, width: 1800, height: 1300, isWide: true }]));
   const pages = (p: number) => p < 1 || p > 8 ? [] : getDisplayPages({ currentPage: p, totalPages: 8, readingMode: mode, pageOffset: offset, pageMetaMap: meta });
-  const next = mode === "single" ? getNextNavState(page, 8, subPage, meta, direction) : { page: getNextTargetPage(page, 8, mode, meta), subPage: null };
-  const prev = mode === "single" ? getPrevNavState(page, subPage, meta, direction) : { page: getPrevTargetPage(page, mode, meta), subPage: null };
+  const layout = { currentPage: page, totalPages: 8, readingMode: mode, pageOffset: offset, pageMetaMap: meta };
+  const next = mode === "single" ? getNextNavState(page, 8, subPage, meta, direction) : { page: getNextTargetPage(layout), subPage: null };
+  const prev = mode === "single" ? getPrevNavState(page, subPage, meta, direction) : { page: getPrevTargetPage(layout), subPage: null };
   return <>
     <output data-testid="page">{page}</output>
     <button onClick={() => ref.current?.animateNext()}>next</button>

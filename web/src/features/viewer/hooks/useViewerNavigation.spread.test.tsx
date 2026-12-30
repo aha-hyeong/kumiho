@@ -125,6 +125,24 @@ describe.each(["ltr", "rtl"] as const)("useViewerNavigation final spread (%s)", 
     expect(result.current.showNextHint).toBe(true);
   });
 
+  it("visits every page around spreads in both directions", async () => {
+    const wide = (pageNumber: number): [number, PageMeta] => [pageNumber, { pageNumber, width: 2600, height: 1600, isWide: true }];
+    const { result } = mountNavigation(1, 10, 1, direction, new Map([wide(4), wide(7)]));
+    const forward = [result.current.visible];
+    while (!result.current.visible.includes(10) && forward.length < 20) {
+      await act(async () => { await result.current.handleNext(); });
+      forward.push(result.current.visible);
+    }
+    expect(forward).toEqual([[1], [2, 3], [4], [5], [6], [7], [8, 9], [10]]);
+
+    const backward = [result.current.visible];
+    while (!result.current.visible.includes(1) && backward.length < 20) {
+      await act(async () => { await result.current.handlePrev(); });
+      backward.push(result.current.visible);
+    }
+    expect(backward).toEqual([...forward].reverse());
+  });
+
   it("skips the slide animation for the first next action on the final spread", async () => {
     const { result } = mountNavigation(9, 10, 0, direction);
     await act(async () => { result.current.animateNext(); });
