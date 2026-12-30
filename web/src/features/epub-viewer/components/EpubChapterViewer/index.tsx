@@ -1709,7 +1709,9 @@ const EpubChapterViewer = forwardRef<EpubChapterViewerHandles, EpubChapterViewer
       };
 
       const withNavigation = async (action: () => Promise<boolean | void> | boolean | void): Promise<boolean> => {
-        if (isNavigatingRef.current) return false;
+        // false를 돌려주면 EpubViewer가 책의 끝에 닿은 것으로 처리한다.
+        // 이동 중에 들어온 입력은 이동한 것으로 답해 무시되게 한다.
+        if (isNavigatingRef.current) return true;
         const before = getNavigationSnapshot();
         isNavigatingRef.current = true;
         if (containerRef.current) containerRef.current.style.opacity = "0";
