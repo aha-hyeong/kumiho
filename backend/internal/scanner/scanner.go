@@ -732,16 +732,6 @@ func (s *Scanner) ScanLibrary(ctx context.Context, library *model.Library) (resu
 		result.Errors = append(result.Errors, updateErr.Error())
 	}
 
-	// 대규모 스캔 이후 WAL 파일 비대화 방지 (다른 요청을 블로킹하지 않도록 busy_timeout=0으로 TRUNCATE 시도)
-	if database.DB != nil {
-		if conn, connErr := database.DB.Conn(context.Background()); connErr == nil {
-			_, _ = conn.ExecContext(context.Background(), "PRAGMA busy_timeout = 0")
-			_, _ = conn.ExecContext(context.Background(), "PRAGMA wal_checkpoint(TRUNCATE)")
-			_, _ = conn.ExecContext(context.Background(), "PRAGMA busy_timeout = 30000")
-			_ = conn.Close()
-		}
-	}
-
 	return result, nil
 }
 

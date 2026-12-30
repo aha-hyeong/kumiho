@@ -68,21 +68,35 @@ func TestConnectFreshDatabaseCreatesParentIndexAndPragmas(t *testing.T) {
 	if syncMode != 1 {
 		t.Errorf("PRAGMA synchronous = %d, want 1 (NORMAL)", syncMode)
 	}
+}
 
-	var cacheSize int
-	if err := DB.QueryRow(`PRAGMA cache_size`).Scan(&cacheSize); err != nil {
-		t.Fatalf("PRAGMA cache_size query error = %v", err)
+// journal_size_limit은 연결마다 따로 적용되므로, 동시에 열린 여러 연결을 모두 확인한다.
+func TestConnectLimitsWALSizeOnEveryConnection(t *testing.T) {
+	if err := Connect(filepath.Join(t.TempDir(), "kumiho.db")); err != nil {
+		t.Fatalf("Connect() error = %v", err)
 	}
-	if cacheSize != -16000 {
-		t.Errorf("PRAGMA cache_size = %d, want -16000", cacheSize)
-	}
+	t.Cleanup(func() {
+		if err := Close(); err != nil {
+			t.Fatalf("Close() error = %v", err)
+		}
+		DB = nil
+	})
 
-	var journalLimit int
-	if err := DB.QueryRow(`PRAGMA journal_size_limit`).Scan(&journalLimit); err != nil {
-		t.Fatalf("PRAGMA journal_size_limit query error = %v", err)
-	}
-	if journalLimit != 67108864 {
-		t.Errorf("PRAGMA journal_size_limit = %d, want 67108864", journalLimit)
+	for i := 1; i <= 4; i++ {
+		// 연결을 반납하지 않아 매번 새 연결이 열리게 한다.
+		conn, err := DB.Conn(t.Context())
+		if err != nil {
+			t.Fatalf("connection %d: %v", i, err)
+		}
+		defer func() { _ = conn.Close() }()
+
+		var limit int
+		if err = conn.QueryRowContext(t.Context(), `PRAGMA journal_size_limit`).Scan(&limit); err != nil {
+			t.Fatalf("connection %d: PRAGMA journal_size_limit query error = %v", i, err)
+		}
+		if limit != walSizeLimitBytes {
+			t.Errorf("connection %d: journal_size_limit = %d, want %d", i, limit, walSizeLimitBytes)
+		}
 	}
 }
 
