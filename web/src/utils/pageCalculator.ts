@@ -78,70 +78,30 @@ export const getDisplayPages = ({
   return pages;
 };
 
-// 이전 페이지로 이동했을 때의 "기준 페이지 번호" 계산
-// (단순 -1이 아니라, Double 모드에서는 -2가 될 수도 있고 Wide 페이지 변수 등 고려)
-// 이전 페이지로 이동했을 때의 "기준 페이지 번호" 계산
-// (단순 -1이 아니라, Double 모드에서는 -2가 될 수도 있고 Wide 페이지 변수 등 고려)
-export const getPrevTargetPage = (
-  currentPage: number,
-  readingMode: ReadingMode,
-  pageMetaMap: Map<number, PageMeta>,
-): number => {
-  if (currentPage <= 1) return -1; // 이동 불가
+// 이전 화면의 기준 페이지. 두 쪽 보기에서는 지금 화면의 첫 쪽 바로 앞 쪽이 놓인 화면의 첫 쪽이다.
+// 이동할 수 없으면 -1을 반환한다.
+export const getPrevTargetPage = (params: PageCalculationParams): number => {
+  const { currentPage, readingMode } = params;
+  if (currentPage <= 1) return -1;
+  if (readingMode !== "double") return currentPage - 1;
 
-  if (readingMode === "vertical") return currentPage - 1; // 세로 모드는 스크롤이라 의미 없음, 단순 리턴
-  if (readingMode === "single") return currentPage - 1;
-
-  // Double Mode
-  const prevPage = currentPage - 1;
-  const prevMeta = pageMetaMap.get(prevPage);
-
-  // 바로 이전 장이 Wide이면 그 Wide 장을 하나의 뷰로 보여주도록 prevPage로 이동
-  if (prevPage >= 1 && prevMeta?.isWide) {
-    return prevPage;
-  }
-
-  // 바로 이전 장이 Wide가 아니면, 일반적인 Double 모드 이동 (2페이지 전)
-  // 단, 2페이지 전으로 갔을 때 0 이하로 떨어지면 1로 보정
-  const step = 2;
-  return Math.max(1, currentPage - step);
+  const lastPageOfPrev = getDisplayPages(params)[0] - 1;
+  if (lastPageOfPrev < 1) return 1;
+  return getDisplayPages({ ...params, currentPage: lastPageOfPrev })[0];
 };
 
-// 다음 페이지로 이동했을 때의 "기준 페이지 번호" 계산
-export const getNextTargetPage = (
-  currentPage: number,
-  totalPages: number,
-  readingMode: ReadingMode,
-  pageMetaMap: Map<number, PageMeta>,
-): number => {
-  if (currentPage >= totalPages) return -1; // 이동 불가
+// 다음 화면의 기준 페이지. 두 쪽 보기에서는 지금 화면에 실제로 보이는 마지막 쪽의 다음 쪽이다.
+// 고정된 간격(2쪽)으로 이동하면 펼침 페이지 때문에 혼자 표시된 쪽 다음 쪽을 건너뛴다.
+// 이동할 수 없으면 -1을 반환한다.
+export const getNextTargetPage = (params: PageCalculationParams): number => {
+  const { currentPage, totalPages, readingMode } = params;
+  if (currentPage >= totalPages) return -1;
+  if (readingMode !== "double") return currentPage + 1;
 
-  if (readingMode === "vertical") return currentPage + 1;
-  if (readingMode === "single") return currentPage + 1;
-
-  // Double Mode
-  // 현재 페이지가 Wide라면 다음 장으로 1칸만 이동 (Wide는 한 화면을 차지하므로)
-  const currentMeta = pageMetaMap.get(currentPage);
-  if (currentMeta?.isWide) {
-    return currentPage + 1;
-  }
-
-  // 일반적인 경우 2페이지 이동
-  // 단, 다음 페이지(currentPage + 1)가 Wide라면?
-  // Double 모드 렌더링 로직상 currentPage + 2로 이동해버리면 Wide 페이지(currentPage+1)를 건너뛸 수 있음.
-  // 따라서 다음 장이 Wide인지 체크
-  const nextPage = currentPage + 1;
-  const nextMeta = pageMetaMap.get(nextPage);
-
-  if (nextMeta?.isWide) {
-    // 다음 장이 Wide라면 1칸만 이동하여 그 Wide 페이지를 보여줌
-    return nextPage;
-  }
-
-  // 기본 2칸 이동 (범위 초과 시 totalPages로 제한하지 않고, Viewer 로직 일관성을 위해 계산값 반환하되 호출처에서 range check)
-  // 하지만 여기서는 "Target Page"를 구하는 것이므로 유효한 페이지여야 함.
-  const target = currentPage + 2;
-  return target > totalPages ? totalPages : target;
+  const displayPages = getDisplayPages(params);
+  const nextPage = Math.min(displayPages[displayPages.length - 1] + 1, totalPages);
+  // 끝 쪽이 보이는 화면은 끝 쪽을 기준으로 삼아야 진행도와 완독이 저장된다.
+  return getDisplayPages({ ...params, currentPage: nextPage }).includes(totalPages) ? totalPages : nextPage;
 };
 
 // ===== 스프레드 분할 네비게이션 =====

@@ -198,3 +198,10 @@ it("signs out when the server refuses the refresh token", async () => {
   expect(storedTokens()).toEqual([null, null]);
   expect(redirect.href).toBe("/login");
 });
+
+it("stops waiting for an unanswered viewer start", async () => {
+  const { api, viewerAPI } = await openTab();
+  localStorage.setItem("access_token", "access-0");
+  api.defaults.adapter = (config) => timeLimit(config);
+  expect(await finish([viewerAPI.start({ series_id: "s", chapter_id: "c" })])).toEqual(["network"]);
+});

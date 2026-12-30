@@ -525,7 +525,10 @@ export function EditSeriesModal({ isOpen, onClose, series, onUpdate }: EditSerie
       {createPortal(
         <div
           className={styles.modalOverlay}
-          onClick={onClose}
+          onClick={(e) => {
+            e.stopPropagation();
+            onClose();
+          }}
         >
           <div
             className={`${styles.modalContent} ${(isMetadataOpen || isCharactersOpen) ? styles.modalContentExpanded : ""} ${isCharactersOpen && !isMetadataOpen ? styles.modalContentCharactersOnly : ""} ${isMetadataOpen && !isCharactersOpen ? styles.modalContentMetadataOnly : ""} ${isMetadataOpen && isCharactersOpen ? styles.modalContentDualPane : ""}`}

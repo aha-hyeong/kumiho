@@ -638,6 +638,7 @@ export const useViewerStore = create<ViewerState>()(
         set({
           currentPage: page,
           totalPages: total,
+          subPage: null,
         }),
 
       initializeSettings: (newSettings) =>

@@ -72,6 +72,8 @@ export function useChapterLoader({ chapterId }: UseChapterLoaderParams): UseChap
 
   // 볼륨 ID Ref
   const volumeIdRef = useRef<string | null>(null);
+  // 이미지 크기 분석을 이미 요청한 챕터. 크기를 끝내 읽지 못하는 페이지가 있어도 다시 요청하지 않는다.
+  const analysisRef = useRef<{ chapterId: string } | null>(null);
   // page_count <= 0 (예: 0=미확정/빈 문서, -1=PDF 페이지 수 추출 실패 sentinel)인 경우
   // "last" 페이지는 안전하게 1페이지로 폴백한다.
   const resolveLastPage = (pageCount: number) => {
@@ -165,6 +167,7 @@ export function useChapterLoader({ chapterId }: UseChapterLoaderParams): UseChap
         setVolumeId(null);
         setRestorePosition({ currentPage: 1, anchorPage: 1, offsetRatio: 0 });
         volumeIdRef.current = null;
+        analysisRef.current = null;
         setCurrentSeriesId(null);
         // [Fix] 새 챕터 로딩 시 기존 상태 초기화 (Stale Data 방지)
         initPage(1, 0);
@@ -420,7 +423,9 @@ export function useChapterLoader({ chapterId }: UseChapterLoaderParams): UseChap
               const pagesRes = await chapterAPI.getPages(chapterId);
               if (!isCurrentLoad()) return;
               pages = pagesRes.data.pages || [];
+              analysisRef.current = { chapterId };
             } catch (analyzeErr) {
+              if (!isCurrentLoad()) return;
               console.warn("[Viewer] 이미지 분석 실패, 기존 데이터로 진행:", analyzeErr);
             }
           }
@@ -483,12 +488,17 @@ export function useChapterLoader({ chapterId }: UseChapterLoaderParams): UseChap
   ]);
 
   // 세로 모드 -> 다른 모드로 변경 시 이미지 분석 로직
+  const loadedChapterId = chapter?.id;
   useEffect(() => {
     if (isLoading || !chapterId || settings.readingMode === "vertical") return;
+    // 챕터를 바꾼 직후에는 pageMeta가 아직 이전 챕터의 값이다.
+    if (loadedChapterId !== chapterId || analysisRef.current?.chapterId === chapterId) return;
 
     const hasIncompleteMeta = pageMeta.some((p) => p.width === 0 || p.height === 0);
     if (!hasIncompleteMeta) return;
 
+    const analysis = { chapterId };
+    analysisRef.current = analysis;
     console.log("[ChapterLoader] 모드 변경 감지(vertical -> non-vertical), 메타데이터 재분석 시도...");
 
     // 분석 API 호출
@@ -503,6 +513,8 @@ export function useChapterLoader({ chapterId }: UseChapterLoaderParams): UseChap
 
         // 페이지 정보 다시 가져와서 업데이트
         const pagesRes = await chapterAPI.getPages(chapterId);
+        // 기다리는 동안 챕터를 다시 불러왔으면 이전 결과를 버린다.
+        if (analysisRef.current !== analysis) return;
         const pages = pagesRes.data.pages || [];
 
         const meta: PageMeta[] = pages.map((page: { page_number: number; width: number; height: number }) => ({
@@ -514,9 +526,11 @@ export function useChapterLoader({ chapterId }: UseChapterLoaderParams): UseChap
         setPageMeta(meta);
       } catch (e) {
         console.warn("[ChapterLoader] 재분석 실패:", e);
+        // 다음에 보기 방식을 바꾸면 다시 시도한다.
+        if (analysisRef.current === analysis) analysisRef.current = null;
       }
     })();
-  }, [settings.readingMode, chapterId, isLoading, pageMeta]);
+  }, [settings.readingMode, chapterId, loadedChapterId, isLoading, pageMeta]);
 
   return {
     chapter,

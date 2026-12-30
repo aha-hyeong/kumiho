@@ -321,7 +321,6 @@ export function PdfViewerRoute({ loaderData, onContentReady }: PdfViewerRoutePro
         tocItems={tocItems}
         serverProgress={serverProgress}
         terminatedInfo={terminatedInfo}
-        nextChapterId={nextChapterId}
         audioRef={audioRef}
         animationRef={animationRef as React.RefObject<ViewerAnimationHandles>}
         showZoomControls={settings.showPdfZoomControls}

@@ -39,6 +39,8 @@ const API_BASE_URL = import.meta.env.VITE_API_URL || "/api/v1";
 // 응답 없는 갱신 하나가 탭의 모든 요청을 붙잡지 않게 하는 한도.
 // 서버가 DB를 기다리는 시간(30초)보다 길고, 바뀐 토큰에 같은 답을 주는 시간(2분)보다 짧아야 한다.
 const REFRESH_TIMEOUT_MS = 40000;
+// 뷰어는 시작 등록이 끝나야 소유권을 확인하므로, 응답 없는 요청이 그 확인을 계속 막지 않게 한다.
+const VIEWER_START_TIMEOUT_MS = 40000;
 
 interface RefreshedTokens {
   accessToken: string;
@@ -535,7 +537,8 @@ export interface ViewerInitResponse {
 
 export const viewerAPI = {
   getInitData: (chapterId: string) => api.get<ViewerInitResponse>(`/viewer/init/${chapterId}`),
-  start: (data: { series_id: string; chapter_id: string }) => api.post("/viewer/start", data),
+  start: (data: { series_id: string; chapter_id: string }) =>
+    api.post("/viewer/start", data, { timeout: VIEWER_START_TIMEOUT_MS }),
   resumeCheck: (data: { series_id: string; chapter_id: string; current_page: number }) =>
     api.post("/viewer/resume-check", data),
 };

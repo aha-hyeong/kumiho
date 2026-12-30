@@ -275,4 +275,65 @@ describe("useViewerSync", () => {
       nowSpy.mockRestore();
     }
   });
+
+  it("waits for viewerAPI.start to finish before sending resume-check on takeover", async () => {
+    let resolveStart!: () => void;
+    mocks.viewerStart.mockReturnValueOnce(new Promise<void>((resolve) => {
+      resolveStart = resolve;
+    }));
+
+    const { result } = renderHook(() =>
+      useViewerSync({
+        seriesId: "series-1",
+        chapterId: "chapter-1",
+        currentPage: 1,
+        isLoading: false,
+      }),
+    );
+
+    expect(mocks.viewerStart).toHaveBeenCalledTimes(1);
+    window.dispatchEvent(new Event("focus"));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
+    expect(mocks.viewerResumeCheck).not.toHaveBeenCalled();
+
+    resolveStart();
+    await waitFor(() => expect(mocks.viewerResumeCheck).toHaveBeenCalledTimes(1));
+    expect(result.current.terminatedInfo.isOpen).toBe(false);
+  });
+
+  it("does not claim the old chapter again when start finishes after leaving it", async () => {
+    let resolveStart!: () => void;
+    mocks.viewerStart.mockReturnValueOnce(new Promise<void>((resolve) => {
+      resolveStart = resolve;
+    }));
+    const props = { seriesId: "series-1", currentPage: 1, isLoading: false };
+    const old = renderHook(() => useViewerSync({ ...props, chapterId: "chapter-1" }));
+    old.unmount();
+    renderHook(() => useViewerSync({ ...props, chapterId: "chapter-2" }));
+    await waitFor(() => expect(mocks.viewerResumeCheck).toHaveBeenCalledTimes(1));
+
+    resolveStart();
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
+    expect(mocks.viewerResumeCheck).toHaveBeenCalledTimes(1);
+    expect(mocks.viewerResumeCheck).toHaveBeenCalledWith(expect.objectContaining({ chapter_id: "chapter-2" }));
+  });
+
+  it.each([
+    ["retries a failed start while the viewer is open", false, 2],
+    ["does not retry a failed start after the viewer was closed", true, 1],
+  ])("%s", async (_name, close, starts) => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    let failStart!: () => void;
+    mocks.viewerStart.mockReturnValueOnce(new Promise<void>((_, reject) => {
+      failStart = () => reject(new Error("timeout"));
+    }));
+    const { unmount } = renderHook(() =>
+      useViewerSync({ seriesId: "series-1", chapterId: "chapter-1", currentPage: 1, isLoading: false }),
+    );
+    if (close) unmount();
+    failStart();
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
+    expect(mocks.viewerStart).toHaveBeenCalledTimes(starts);
+    vi.restoreAllMocks();
+  });
 });

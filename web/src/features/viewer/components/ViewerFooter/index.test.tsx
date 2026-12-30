@@ -20,7 +20,6 @@ function renderFooter(override: Partial<React.ComponentProps<typeof ViewerFooter
     isUIVisible: true,
     readingMode: "single",
     pageOffset: 0,
-    nextChapterId: null,
     onPrev: vi.fn(),
     onNext: vi.fn(),
     onGoToPage: vi.fn(),
@@ -35,6 +34,12 @@ function renderFooter(override: Partial<React.ComponentProps<typeof ViewerFooter
 }
 
 describe("ViewerFooter", () => {
+  it("마지막 쪽에서도 다음 버튼으로 시리즈 끝 안내를 열 수 있다", () => {
+    const { props } = renderFooter({ currentPage: 100, readingMode: "double" });
+    fireEvent.click(screen.getByRole("button", { name: "다음 페이지로 이동" }));
+    expect(props.onNext).toHaveBeenCalledTimes(1);
+  });
+
   it("진행바 클릭 시 비율에 맞는 페이지로 이동", () => {
     const { props } = renderFooter();
     const slider = screen.getByRole("slider");

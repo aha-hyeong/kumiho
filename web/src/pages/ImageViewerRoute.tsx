@@ -19,6 +19,7 @@ import {
   useAdjacentChapters,
   useProgress,
   useViewerNavigation,
+  useInitialSubPage,
   useVerticalScroll,
   ViewerHeader,
   ViewerFooter,
@@ -110,14 +111,13 @@ export function ImageViewerRoute({ loaderData }: { loaderData: UseChapterLoaderR
   const viewerContentRef = useRef<HTMLDivElement>(null);
   const isRestoreSettled = settledRestoreChapterId === chapterId;
 
-  // subPage 초기화/재계산: 챕터/페이지/모드/방향/메타 변경 시 일관 처리
-  useLayoutEffect(() => {
-    if (settings.readingMode === "single") {
-      setSubPage(getInitialSubPage(currentPage, pageMetaMap, settings.readingDirection));
-    } else {
-      setSubPage(null);
-    }
-  }, [chapterId, currentPage, settings.readingMode, settings.readingDirection, pageMetaMap, setSubPage]);
+  useInitialSubPage({
+    chapterId,
+    currentPage,
+    readingMode: settings.readingMode,
+    readingDirection: settings.readingDirection,
+    pageMetaMap,
+  });
 
   // goToPage 래퍼: 페이지 점프 시 wide 이미지면 subPage도 설정
   const goToPageWithSubPage = useCallback(
@@ -444,28 +444,23 @@ export function ImageViewerRoute({ loaderData }: { loaderData: UseChapterLoaderR
   });
 
   // 이전 뷰의 '기준 페이지'를 구하고 그 페이지의 디스플레이 셋을 구함
-  const prevTargetPage = getPrevTargetPage(currentPage, settings.readingMode, pageMetaMap);
+  const pageLayout = {
+    currentPage,
+    totalPages,
+    readingMode: settings.readingMode,
+    pageOffset: settings.pageOffset,
+    pageMetaMap,
+  };
+  const prevTargetPage = getPrevTargetPage(pageLayout);
   let prevDisplayPages =
     prevTargetPage !== -1
-      ? getDisplayPages({
-          currentPage: prevTargetPage,
-          totalPages,
-          readingMode: settings.readingMode,
-          pageOffset: settings.pageOffset,
-          pageMetaMap: pageMetaMap,
-        })
+      ? getDisplayPages({ ...pageLayout, currentPage: prevTargetPage })
       : [];
 
-  const nextTargetPage = getNextTargetPage(currentPage, totalPages, settings.readingMode, pageMetaMap);
+  const nextTargetPage = getNextTargetPage(pageLayout);
   let nextDisplayPages =
     nextTargetPage !== -1
-      ? getDisplayPages({
-          currentPage: nextTargetPage,
-          totalPages,
-          readingMode: settings.readingMode,
-          pageOffset: settings.pageOffset,
-          pageMetaMap,
-        })
+      ? getDisplayPages({ ...pageLayout, currentPage: nextTargetPage })
       : [];
 
   // single 모드 스프레드 분할: 애니메이션 미리보기용 subPage 및 displayPages 계산
@@ -637,7 +632,6 @@ export function ImageViewerRoute({ loaderData }: { loaderData: UseChapterLoaderR
             isUIVisible={isUIVisible}
             readingMode={settings.readingMode}
             pageOffset={settings.pageOffset}
-            nextChapterId={nextChapterId}
             onPrev={() => {
               if (settings.readingMode !== "vertical" && animationRef.current) animationRef.current.animatePrev();
               else void handlePrev();
