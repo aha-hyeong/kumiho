@@ -186,3 +186,35 @@ describe.each(["ltr", "rtl"] as const)("useViewerNavigation final spread (%s)", 
     expect(navigate).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("vertical mode", () => {
+  const scrolledTo: string[] = [];
+  beforeEach(() => {
+    scrolledTo.length = 0;
+    for (let page = 1; page <= 10; page += 1) {
+      const el = document.createElement("div");
+      el.id = `page-${page}`;
+      el.scrollIntoView = () => { scrolledTo.push(el.id); };
+      document.body.append(el);
+    }
+  });
+  afterEach(() => { document.body.replaceChildren(); });
+
+  const mountVertical = (page: number) => {
+    const hook = mountNavigation(page, 10, 0, "ltr", new Map(), { nextChapterId: null, prevChapterId: null });
+    act(() => useViewerStore.setState({ settings: { ...useViewerStore.getState().settings, readingMode: "vertical" } }));
+    return hook;
+  };
+  const press = (key: string) => act(() => { window.dispatchEvent(new KeyboardEvent("keydown", { key })); });
+
+  it("scrolls to the page that the buttons and keys move to", async () => {
+    const { result } = mountVertical(3);
+    await act(() => result.current.handleNext());
+    await act(() => result.current.handlePrev());
+    press("End");
+    press("Home");
+    act(() => result.current.goToPage(7));
+    expect(scrolledTo).toEqual(["page-4", "page-3", "page-10", "page-1", "page-7"]);
+    expect(useViewerStore.getState().currentPage).toBe(7);
+  });
+});
