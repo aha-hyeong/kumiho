@@ -3,12 +3,17 @@ export interface AnchorPosition {
   offsetRatio: number;
 }
 
+// 브라우저가 스크롤 위치를 반올림해서, 맨 위로 맞춘 쪽이 화면 경계보다 1px 미만으로 아래에 놓일 수 있다.
+// 이 오차를 봐주지 않으면 그 쪽을 보고 있어도 바로 앞쪽으로 계산한다.
+const EDGE_TOLERANCE = 1;
+
 function getAnchorPageRect(content: HTMLDivElement, totalPages: number, fallbackPage: number) {
   if (typeof content.getBoundingClientRect !== "function") {
     return { anchorPage: fallbackPage, rect: null, containerTop: 0 };
   }
 
   const containerTop = content.getBoundingClientRect().top;
+  const topEdge = containerTop + EDGE_TOLERANCE;
   const { scrollTop, clientHeight, scrollHeight } = content;
 
   // 스크롤이 바닥에 도달했는지 확인 (약간의 오차 허용)
@@ -39,11 +44,11 @@ function getAnchorPageRect(content: HTMLDivElement, totalPages: number, fallback
     const rect = pageEl.getBoundingClientRect();
     if (rect.height <= 0) continue;
 
-    if (rect.top <= containerTop && rect.bottom > containerTop) {
+    if (rect.top <= topEdge && rect.bottom > topEdge) {
       return { anchorPage: page, rect, containerTop };
     }
 
-    if (rect.top <= containerTop) {
+    if (rect.top <= topEdge) {
       previousRect = rect;
       previousPage = page;
     } else if (!nextRect) {
