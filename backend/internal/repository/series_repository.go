@@ -1,7 +1,9 @@
 package repository
 
 import (
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"fmt"
 	"math"
 	"strings"
@@ -87,6 +89,103 @@ func (r *SeriesRepository) FindByLibraryID(db database.Queryer, libraryID string
 // description_translated)은 읽지 않아 큰 라이브러리에서 DB 읽기와 응답 크기를 줄인다.
 func (r *SeriesRepository) FindListByLibraryID(db database.Queryer, libraryID string, userID string) ([]model.Series, error) {
 	return r.findByLibraryID(db, libraryID, userID, false)
+}
+
+// GetLibraryListETag computes a lightweight ETag fingerprint for GET /libraries/:id/series
+// so unchanged library lists can return 304 Not Modified without loading or serializing all cards.
+func (r *SeriesRepository) GetLibraryListETag(db database.Queryer, library *model.Library, userID string, isMaster bool) (string, error) {
+	db = database.GetQueryer(db)
+
+	var seriesRevision string
+	if err := db.QueryRow(
+		`SELECT COALESCE((SELECT value FROM server_settings WHERE key = 'series_list_revision'), '0')`,
+	).Scan(&seriesRevision); err != nil {
+		return "", err
+	}
+
+	var originalTitleLocale string
+	if err := db.QueryRow(
+		`SELECT COALESCE((SELECT value FROM server_settings WHERE key = 'original_title_locale'), '')`,
+	).Scan(&originalTitleLocale); err != nil {
+		return "", err
+	}
+
+	var librariesState string
+	if err := db.QueryRow(
+		`SELECT COALESCE(GROUP_CONCAT(entry, ','), '')
+		 FROM (
+			 SELECT id || ':' || COALESCE(type, '') || ':' || COALESCE(library_type, '') || ':' ||
+			        COALESCE(original_title_override, 0) || ':' || COALESCE(updated_at, '') AS entry
+			 FROM libraries
+			 ORDER BY id
+		 )`,
+	).Scan(&librariesState); err != nil {
+		return "", err
+	}
+
+	allowedLibrariesState := "master"
+	if !isMaster {
+		if err := db.QueryRow(
+			`SELECT COALESCE(GROUP_CONCAT(library_id, ','), '')
+			 FROM (SELECT library_id FROM user_libraries WHERE user_id = ? ORDER BY library_id)`,
+			userID,
+		).Scan(&allowedLibrariesState); err != nil {
+			return "", err
+		}
+	}
+
+	var bookmarkCount int
+	var maxBookmarkCreated string
+	if err := db.QueryRow(
+		`SELECT COUNT(*), COALESCE(MAX(created_at), '') FROM user_bookmarks WHERE user_id = ?`,
+		userID,
+	).Scan(&bookmarkCount, &maxBookmarkCreated); err != nil {
+		return "", err
+	}
+
+	var progressCount int
+	var maxProgressUpdated string
+	if err := db.QueryRow(
+		`SELECT COUNT(*), COALESCE(MAX(updated_at), '') FROM reading_progress WHERE user_id = ?`,
+		userID,
+	).Scan(&progressCount, &maxProgressUpdated); err != nil {
+		return "", err
+	}
+
+	var volCompCount, chapCompCount int
+	var maxVolComp, maxChapComp string
+	if err := db.QueryRow(
+		`SELECT COUNT(*), COALESCE(MAX(completed_at), '') FROM volume_completions WHERE user_id = ?`,
+		userID,
+	).Scan(&volCompCount, &maxVolComp); err != nil {
+		return "", err
+	}
+	if err := db.QueryRow(
+		`SELECT COUNT(*), COALESCE(MAX(completed_at), '') FROM chapter_completions WHERE user_id = ?`,
+		userID,
+	).Scan(&chapCompCount, &maxChapComp); err != nil {
+		return "", err
+	}
+
+	raw := fmt.Sprintf(
+		"v2|%s|%s|%s|%s|%s|%s|%d|%s|%d|%s|%d|%s|%d|%s",
+		library.ID,
+		library.Type,
+		seriesRevision,
+		originalTitleLocale,
+		librariesState,
+		allowedLibrariesState,
+		bookmarkCount,
+		maxBookmarkCreated,
+		progressCount,
+		maxProgressUpdated,
+		volCompCount,
+		maxVolComp,
+		chapCompCount,
+		maxChapComp,
+	)
+	sum := sha256.Sum256([]byte(raw))
+	return `"` + hex.EncodeToString(sum[:12]) + `"`, nil
 }
 
 func (r *SeriesRepository) findByLibraryID(db database.Queryer, libraryID string, userID string, withDescriptions bool) ([]model.Series, error) {

@@ -2,6 +2,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { LibraryPage } from "./Library";
+import { clearLibrarySeriesCache } from "../utils/librarySeriesCache";
 import type { Series } from "../types/series";
 import sidebarStyles from "../components/Sidebar.module.css";
 
@@ -45,6 +46,7 @@ vi.mock("../components/headers/Header", () => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
+  clearLibrarySeriesCache();
   getLibrary.mockImplementation((id: string) => Promise.resolve({
     data: libraryState.libraries.find((library) => library.id === id),
   }));

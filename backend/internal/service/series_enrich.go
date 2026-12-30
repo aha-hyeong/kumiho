@@ -2,6 +2,7 @@ package service
 
 import (
 	"log"
+	"strings"
 
 	"github.com/aha-hyeong/kumiho/backend/internal/model"
 	"github.com/aha-hyeong/kumiho/backend/internal/repository"
@@ -30,11 +31,12 @@ func NewSeriesEnrichService(
 // listPrefetch 목록 보정에서 미리 묶음 조회한 값. has* 플래그가 false면 해당 값은
 // 시리즈별 단건 쿼리로 대신 계산한다.
 type listPrefetch struct {
-	displayUnits    map[string]string
-	hasDisplayUnits bool
-	readProgress    map[string]repository.SeriesReadProgress
-	metrics         map[string]repository.SeriesListMetrics
-	hasMetrics      bool
+	displayUnits        map[string]string
+	hasDisplayUnits     bool
+	readProgress        map[string]repository.SeriesReadProgress
+	metrics             map[string]repository.SeriesListMetrics
+	hasMetrics          bool
+	firstVolThumbSeries map[string]bool
 }
 
 // shortListSize 이하인 목록은 읽은 분량을 시리즈별로 조회할 수 있다. 시리즈별 쿼리는 이 개수를 넘지 않는다.
@@ -74,6 +76,7 @@ func (svc *SeriesEnrichService) EnrichList(seriesList []model.Series, userID str
 			log.Printf("batch read progress failed, falling back to per-series query: %v", readErr)
 		}
 	}
+	prefetch.firstVolThumbSeries = svc.findFirstVolumeThumbnailsForCoverlessTXT(seriesList)
 	for i := range seriesList {
 		svc.enrichSingle(&seriesList[i], userID, &prefetch)
 	}
@@ -116,25 +119,28 @@ func (svc *SeriesEnrichService) EnrichHomeList(seriesList []model.Series, userID
 	if err != nil {
 		return err
 	}
+	firstVolThumbSeries := svc.findFirstVolumeThumbnailsForCoverlessTXT(seriesList)
 	for i := range seriesList {
 		s := &seriesList[i]
 		m := metrics[s.ID]
 		s.TotalPageCount, s.ReadPageCount, s.ReadChapterUnits = m.TotalPageCount, m.ReadPageCount, m.ReadChapterUnits
 		s.VolumeCount, s.ChapterCount, s.DisplayUnit = m.VolumeCount, m.ChapterCount, m.DisplayUnit
-		url := util.SeriesCardThumbnailURL(s)
-		s.ThumbnailURL = &url
+		assignSeriesThumbnailURL(s, firstVolThumbSeries[s.ID])
 	}
 	return nil
 }
 
 // EnrichSingle 단일 시리즈 데이터 보정 (썸네일 URL, 진행도 계산)
 func (svc *SeriesEnrichService) EnrichSingle(s *model.Series, userID string) {
-	svc.enrichSingle(s, userID, &listPrefetch{})
+	prefetch := &listPrefetch{}
+	if isCoverlessTXTSeries(s) {
+		prefetch.firstVolThumbSeries = svc.findFirstVolumeThumbnailsForCoverlessTXT([]model.Series{*s})
+	}
+	svc.enrichSingle(s, userID, prefetch)
 }
 
 func (svc *SeriesEnrichService) enrichSingle(s *model.Series, userID string, prefetch *listPrefetch) {
-	url := util.SeriesCardThumbnailURL(s)
-	s.ThumbnailURL = &url
+	assignSeriesThumbnailURL(s, prefetch.firstVolThumbSeries[s.ID])
 
 	if prefetch.hasMetrics {
 		m := prefetch.metrics[s.ID]
@@ -203,4 +209,48 @@ func (svc *SeriesEnrichService) assignDisplayUnit(s *model.Series) {
 	}
 
 	s.DisplayUnit = "volume"
+}
+
+func isCoverlessTXTSeries(s *model.Series) bool {
+	if s == nil {
+		return false
+	}
+	hasThumbnailPath := s.ThumbnailPath != nil && strings.TrimSpace(*s.ThumbnailPath) != ""
+	return !hasThumbnailPath && strings.EqualFold(strings.TrimSpace(s.Extension), "TXT")
+}
+
+func (svc *SeriesEnrichService) findFirstVolumeThumbnailsForCoverlessTXT(seriesList []model.Series) map[string]bool {
+	coverlessIDs := make([]string, 0)
+	for i := range seriesList {
+		if isCoverlessTXTSeries(&seriesList[i]) {
+			coverlessIDs = append(coverlessIDs, seriesList[i].ID)
+		}
+	}
+	if len(coverlessIDs) == 0 || svc.volumeRepo == nil {
+		return nil
+	}
+	hasThumb, err := svc.volumeRepo.FindSeriesIDsWithFirstVolumeThumbnail(nil, coverlessIDs)
+	if err != nil {
+		// On lookup failure, fall back to assigning URLs rather than hiding a valid cover.
+		fallback := make(map[string]bool, len(coverlessIDs))
+		for _, id := range coverlessIDs {
+			fallback[id] = true
+		}
+		return fallback
+	}
+	return hasThumb
+}
+
+// assignSeriesThumbnailURL skips thumbnail URL generation for plain-text series
+// without an explicit series cover or first-volume cover, avoiding repeated 404 requests.
+func assignSeriesThumbnailURL(s *model.Series, firstVolumeHasThumbnail bool) {
+	if s == nil {
+		return
+	}
+	if isCoverlessTXTSeries(s) && !firstVolumeHasThumbnail {
+		s.ThumbnailURL = nil
+		return
+	}
+	url := util.SeriesCardThumbnailURL(s)
+	s.ThumbnailURL = &url
 }

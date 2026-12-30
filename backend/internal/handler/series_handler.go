@@ -191,6 +191,14 @@ func (h *SeriesHandler) ListByLibrary(c *fiber.Ctx) error {
 		})
 	}
 
+	if etag, etagErr := h.seriesRepo.GetLibraryListETag(nil, library, userID, role == model.RoleMaster); etagErr == nil && etag != "" {
+		c.Set("ETag", etag)
+		c.Set("Cache-Control", "private, no-cache")
+		if etagMatches(c.Get("If-None-Match"), etag) {
+			return c.SendStatus(fiber.StatusNotModified)
+		}
+	}
+
 	if library.Type == "SYSTEM" {
 		// 시스템 라이브러리(좋아요)인 경우 북마크된 시리즈 조회
 		seriesList, err = h.seriesRepo.FindBookmarked(nil, userID, role == model.RoleMaster)
@@ -218,6 +226,22 @@ func (h *SeriesHandler) ListByLibrary(c *fiber.Ctx) error {
 	return c.JSON(fiber.Map{
 		"series": seriesList,
 	})
+}
+
+// etagMatches performs RFC 9110 weak ETag comparison so proxies/CDNs that
+// weaken strong ETags during gzip/brotli compression still hit 304 Not Modified.
+func etagMatches(ifNoneMatch, currentETag string) bool {
+	if ifNoneMatch == "" || currentETag == "" {
+		return false
+	}
+	target := strings.TrimPrefix(strings.TrimSpace(currentETag), "W/")
+	for _, part := range strings.Split(ifNoneMatch, ",") {
+		candidate := strings.TrimSpace(part)
+		if candidate == "*" || strings.TrimPrefix(candidate, "W/") == target {
+			return true
+		}
+	}
+	return false
 }
 
 // stripSeriesListDescriptions 목록 응답에서 길이가 큰 설명 필드를 비운다.
@@ -1218,10 +1242,14 @@ func (h *SeriesHandler) ListVolumes(c *fiber.Ctx) error {
 		volumeIDs[i] = v.ID
 	}
 
-	// 페이지 정보 및 진행도 배치 조회
+	// 페이지 정보, 진행도 및 하위 볼륨 개수 배치 조회
 	totalPageMap, _ := h.volumeRepo.GetTotalPagesBatch(nil, volumeIDs)
 	readPageMap, _ := h.volumeRepo.GetReadPagesBatch(nil, userID, volumeIDs)
 	progressPercentMap, _ := h.volumeRepo.GetProgressPercentBatch(nil, userID, volumeIDs)
+	subVolCountMap, subVolErr := h.volumeRepo.CountByParentIDBatch(nil, volumeIDs)
+	if subVolErr != nil {
+		log.Printf("failed to batch count sub-volumes for series %s: %v", seriesID, subVolErr)
+	}
 
 	// 응답 데이터 구성 (썸네일 URL + 완독 상태 + 진행도)
 	result := make([]VolumeResponse, len(volumes))
@@ -1232,9 +1260,9 @@ func (h *SeriesHandler) ListVolumes(c *fiber.Ctx) error {
 			volumes[i].IsBookmarked = series.IsBookmarked
 		}
 
-		// 하위 볼륨 개수 조회 (볼륨 썸네일/플레이스홀더 fallback 판단에도 사용)
-		if subVolCount, err := h.volumeRepo.CountByParentID(nil, vID); err == nil {
-			volumes[i].SubVolumeCount = subVolCount
+		// 하위 볼륨 개수 매핑 (볼륨 썸네일/플레이스홀더 fallback 판단에도 사용)
+		if subVolErr == nil {
+			volumes[i].SubVolumeCount = subVolCountMap[vID]
 		}
 
 		// 이미지 핸들러가 PDF/EPUB/재귀 탐색 및 플레이스홀더 fallback을 처리한다.

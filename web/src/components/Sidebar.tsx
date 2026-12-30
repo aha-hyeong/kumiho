@@ -25,8 +25,12 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
   const [status, setStatus] = useState<{ type: "success" | "error" | "info"; message: string } | null>(null);
 
   const fetchLibrariesCallback = useCallback(() => {
-    fetchLibraries();
-  }, [fetchLibraries]);
+    if (libraries.length === 0) {
+      void fetchLibraries(true);
+    } else if (isOpen) {
+      void fetchLibraries(false);
+    }
+  }, [fetchLibraries, isOpen, libraries.length]);
 
   useEffect(() => {
     fetchLibrariesCallback();

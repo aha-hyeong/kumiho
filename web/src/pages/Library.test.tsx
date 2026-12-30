@@ -6,6 +6,7 @@ import type { Series } from "../types/series";
 import { LibraryPage } from "./Library";
 import styles from "./Library.module.css";
 import { rememberReturnFocus } from "../utils/returnFocus";
+import { clearLibrarySeriesCache } from "../utils/librarySeriesCache";
 
 const { mocks, libraryStoreState, authStoreState } = vi.hoisted(() => {
   const libraryGetMock = vi.fn();
@@ -247,6 +248,7 @@ describe("LibraryPage series index", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    clearLibrarySeriesCache();
     libraryStoreState.refreshKey = 0;
     MockResizeObserver.instances = [];
     globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
@@ -625,5 +627,143 @@ describe("LibraryPage series index", () => {
 
     expect(await screen.findByTestId("series-subtitle-nested-series")).toHaveTextContent("series.unit.total_volume 3");
     expect(screen.getByTestId("series-subtitle-nested-series")).not.toHaveTextContent("1.단편 / [ ㄱ ]");
+  });
+
+  it("대규모 라이브러리는 초기 120개만 렌더링하고 초성 점프 시 해당 그룹까지 확장한다", async () => {
+    const manySeries: Series[] = [];
+    for (let i = 0; i < 150; i++) {
+      manySeries.push({
+        id: `en-${i}`,
+        library_id: "library-1",
+        title: `Alpha ${String(i).padStart(3, "0")}`,
+        path: `/library/en-${i}`,
+        created_at: "2026-04-10T00:00:00Z",
+        updated_at: "2026-04-10T00:00:00Z",
+      });
+    }
+    for (let i = 0; i < 50; i++) {
+      manySeries.push({
+        id: `ko-${i}`,
+        library_id: "library-1",
+        title: `가나다 ${String(i).padStart(3, "0")}`,
+        path: `/library/ko-${i}`,
+        created_at: "2026-04-10T00:00:00Z",
+        updated_at: "2026-04-10T00:00:00Z",
+      });
+    }
+    mocks.libraryGetSeriesMock.mockResolvedValueOnce({ data: { series: manySeries } });
+
+    renderLibraryPage();
+
+    expect(await screen.findByText("Alpha 000")).toBeInTheDocument();
+    expect(screen.getAllByTestId("series-card")).toHaveLength(120);
+    expect(screen.queryByText("가나다 000")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "jump ㄱ" }));
+
+    expect(await screen.findByText("가나다 000")).toBeInTheDocument();
+  });
+
+  it("영문+한글 혼합 대규모 목록에서 뒤로가기 시 그룹 순서 기준으로 보던 카드로 복원한다", async () => {
+    const scrollIntoViewMock = vi.fn();
+    Object.defineProperty(window.HTMLElement.prototype, "scrollIntoView", {
+      configurable: true,
+      value: scrollIntoViewMock,
+    });
+
+    const mixedSeries: Series[] = [];
+    for (let i = 0; i < 150; i++) {
+      mixedSeries.push({
+        id: `en-${i}`,
+        library_id: "library-1",
+        title: `Alpha ${String(i).padStart(3, "0")}`,
+        path: `/library/en-${i}`,
+        created_at: "2026-04-10T00:00:00Z",
+        updated_at: "2026-04-10T00:00:00Z",
+      });
+    }
+    for (let i = 0; i < 150; i++) {
+      mixedSeries.push({
+        id: `ko-${i}`,
+        library_id: "library-1",
+        title: `가나다 ${String(i).padStart(3, "0")}`,
+        path: `/library/ko-${i}`,
+        created_at: "2026-04-10T00:00:00Z",
+        updated_at: "2026-04-10T00:00:00Z",
+      });
+    }
+    mocks.libraryGetSeriesMock.mockResolvedValueOnce({ data: { series: mixedSeries } });
+    rememberReturnFocus("library", "library-1", "ko-100");
+
+    renderLibraryPage();
+
+    expect(await screen.findByText("가나다 100")).toBeInTheDocument();
+    await waitFor(() => expect(scrollIntoViewMock).toHaveBeenCalled());
+  });
+
+  it("재방문 시 ETag 304 응답을 받으면 캐시된 목록을 유지하고 If-None-Match를 전송한다", async () => {
+    mocks.libraryGetSeriesMock
+      .mockResolvedValueOnce({
+        status: 200,
+        headers: { etag: '"etag-v1"' },
+        data: {
+          series: [
+            {
+              id: "cached-1",
+              library_id: "library-1",
+              title: "캐시된 시리즈",
+              path: "/library/cached-1",
+              created_at: "2026-04-10T00:00:00Z",
+              updated_at: "2026-04-10T00:00:00Z",
+            },
+          ],
+        },
+      })
+      .mockResolvedValueOnce({
+        status: 304,
+        headers: { etag: '"etag-v1"' },
+        data: "",
+      });
+
+    const firstRender = renderLibraryPage();
+    expect(await screen.findByText("캐시된 시리즈")).toBeInTheDocument();
+    firstRender.unmount();
+
+    renderLibraryPage();
+    expect(await screen.findByText("캐시된 시리즈")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(mocks.libraryGetSeriesMock).toHaveBeenLastCalledWith("library-1", { etag: '"etag-v1"' }),
+    );
+    expect(screen.getByText("캐시된 시리즈")).toBeInTheDocument();
+  });
+
+  it("재방문 시 403 오류면 캐시와 목록을 비우고 재시도 안내를 표시한다", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    mocks.libraryGetSeriesMock
+      .mockResolvedValueOnce({
+        status: 200,
+        headers: { etag: '"etag-403"' },
+        data: {
+          series: [
+            {
+              id: "secret-1",
+              library_id: "library-1",
+              title: "권한 회수 대상",
+              path: "/library/secret-1",
+              created_at: "2026-04-10T00:00:00Z",
+              updated_at: "2026-04-10T00:00:00Z",
+            },
+          ],
+        },
+      })
+      .mockRejectedValueOnce({ response: { status: 403 } });
+
+    const firstRender = renderLibraryPage();
+    expect(await screen.findByText("권한 회수 대상")).toBeInTheDocument();
+    firstRender.unmount();
+
+    renderLibraryPage();
+    expect(await screen.findByRole("alert")).toHaveTextContent("home.library.load_failed");
+    expect(screen.queryByText("권한 회수 대상")).not.toBeInTheDocument();
   });
 });

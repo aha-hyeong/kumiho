@@ -23,9 +23,12 @@ import {
 } from "../utils/librarySeries";
 import { rememberReturnFocus, takeReturnFocus } from "../utils/returnFocus";
 import { prefersReducedMotion } from "../utils/reducedMotion";
+import { getCachedLibrarySeries, invalidateCachedLibrarySeries, setCachedLibrarySeries } from "../utils/librarySeriesCache";
 import styles from "./Library.module.css";
 
 const POLL_INTERVAL_MS = 3000;
+const INITIAL_VISIBLE_SERIES_COUNT = 120;
+const VISIBLE_SERIES_BATCH_SIZE = 120;
 const HEADER_SCROLL_THRESHOLD_PX = 184; // 헤더 높이(172px)와 시각적 여유(12px)를 합친 활성화 기준선
 const INDEX_TOP_RETRY_DELAY_MS = 100;
 const INDEX_SCROLL_LOCK_MS = 600;
@@ -38,6 +41,8 @@ const INDEX_SCROLLBAR_MIN_THUMB_PX = 28;
 export function LibraryPage() {
   const { id } = useParams<{ id: string }>();
   const { t } = useTranslation();
+  const tRef = useRef(t);
+  tRef.current = t;
 
   const { fetchLibraries, triggerRefresh, refreshKey } = useLibraryStore();
   const currentLibraryScanStatus = useLibraryStore(
@@ -57,6 +62,7 @@ export function LibraryPage() {
   const [isIndexInteracting, setIsIndexInteracting] = useState(false);
   const [hasIndexOverflow, setHasIndexOverflow] = useState(false);
   const [indexScrollbarThumb, setIndexScrollbarThumb] = useState<{ top: number; height: number } | null>(null);
+  const [visibleSeriesCount, setVisibleSeriesCount] = useState(INITIAL_VISIBLE_SERIES_COUNT);
   const loadSequenceRef = useRef(0);
   const lastFetchedIdRef = useRef<string | null>(null);
   // 화면에 올라가 있는 라이브러리 정보·목록이 어느 라이브러리의 것인지 기록한다.
@@ -64,6 +70,9 @@ export function LibraryPage() {
   const sectionRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const seriesCardRefs = useRef<Record<string, HTMLDivElement>>({});
   const indexButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
+  const pendingScrollGroupRef = useRef<string | null>(null);
+  const pendingReturnSeriesIdRef = useRef<string | null>(null);
   const scrollingToGroupRef = useRef<string | null>(null);
   const scrollReleaseTimeoutRef = useRef<number | null>(null);
   const indexInteractionTimeoutRef = useRef<number | null>(null);
@@ -83,7 +92,7 @@ export function LibraryPage() {
     return [...seriesList].sort(compareSeriesByDisplayName);
   }, [seriesList]);
 
-  const groupedSeriesList = useMemo(() => {
+  const { groupedSeriesList, groupStartIndexMap } = useMemo(() => {
     const groupsByKey = new Map<string, Series[]>();
     for (const series of sortedSeriesList) {
       const groupKey = getSeriesGroupKey(getSeriesDisplayName(series));
@@ -94,10 +103,41 @@ export function LibraryPage() {
         groupsByKey.set(groupKey, [series]);
       }
     }
-    return Array.from(groupsByKey.entries())
+    const groups = Array.from(groupsByKey.entries())
       .sort(([a], [b]) => compareSeriesGroupKey(a, b))
       .map(([key, items]) => ({ key, items }));
+    const startMap = new Map<string, number>();
+    let offset = 0;
+    for (const group of groups) {
+      startMap.set(group.key, offset);
+      offset += group.items.length;
+    }
+    return { groupedSeriesList: groups, groupStartIndexMap: startMap };
   }, [sortedSeriesList]);
+
+  const orderedSeriesList = useMemo(
+    () => groupedSeriesList.flatMap((group) => group.items),
+    [groupedSeriesList],
+  );
+
+  const visibleGroupedSeriesList = useMemo(() => {
+    if (sortedSeriesList.length <= visibleSeriesCount) {
+      return groupedSeriesList;
+    }
+    const sliced: Array<{ key: string; items: Series[] }> = [];
+    let remaining = visibleSeriesCount;
+    for (const group of groupedSeriesList) {
+      if (remaining <= 0) break;
+      if (group.items.length <= remaining) {
+        sliced.push(group);
+        remaining -= group.items.length;
+      } else {
+        sliced.push({ key: group.key, items: group.items.slice(0, remaining) });
+        remaining = 0;
+      }
+    }
+    return sliced;
+  }, [groupedSeriesList, sortedSeriesList.length, visibleSeriesCount]);
 
   const loadData = useCallback(
     async (isInitial = false) => {
@@ -105,40 +145,86 @@ export function LibraryPage() {
       // 현재 라이브러리의 요청 순번을 빼앗거나 이전 목록을 덮어쓰지 않게 무시한다.
       if (!id || id !== lastFetchedIdRef.current) return;
       const currentLoad = ++loadSequenceRef.current;
+      const cached = getCachedLibrarySeries(user?.id, id);
       // 초기화 여부는 호출자가 넘긴 값이 아니라 화면 상태의 주인으로 판단한다. 이동 직후
       // 갱신(refreshKey)이 겹쳐 초기 요청이 취소돼도 이전 라이브러리 목록이 남지 않는다.
       if (isInitial || shownLibraryIdRef.current !== id) {
         shownLibraryIdRef.current = id;
-        // 다른 라이브러리로 이동했을 때 이전 라이브러리의 정보·목록·실패 상태가 남지 않게 한다.
-        setLibrary(null);
-        setSeriesList([]);
-        setLoadFailed(false);
-        setIsLoading(true);
+        setVisibleSeriesCount(INITIAL_VISIBLE_SERIES_COUNT);
+        if (cached) {
+          setLibrary(cached.library);
+          setSeriesList(cached.series);
+          setLoadFailed(false);
+          setIsLoading(false);
+        } else {
+          // 다른 라이브러리로 이동했을 때 이전 라이브러리의 정보·목록·실패 상태가 남지 않게 한다.
+          setLibrary(null);
+          setSeriesList([]);
+          setLoadFailed(false);
+          setIsLoading(true);
+        }
       }
 
       try {
-        const response = await libraryAPI.get(id);
+        const storeLibraries =
+          typeof useLibraryStore.getState === "function" ? useLibraryStore.getState().libraries : [];
+        const storeLibrary = storeLibraries.find(
+          (lib) => lib.id === id && Boolean(lib.name) && Array.isArray(lib.paths),
+        );
+        const resolvedLibrary: Library = storeLibrary
+          ? storeLibrary
+          : (await libraryAPI.get(id)).data;
         if (currentLoad !== loadSequenceRef.current) return;
-        setLibrary(response.data);
+        setLibrary(resolvedLibrary);
 
-        const seriesResponse = await libraryAPI.getSeries(id);
-        const loadedSeries: Series[] = seriesResponse.data.series || [];
+        const seriesResponse = cached?.etag
+          ? await libraryAPI.getSeries(id, { etag: cached.etag })
+          : await libraryAPI.getSeries(id);
         if (currentLoad !== loadSequenceRef.current) return;
-        setSeriesList(loadedSeries);
-        setLoadFailed(false);
+
+        if (seriesResponse.status === 304 && cached) {
+          setSeriesList(cached.series);
+          setCachedLibrarySeries(user?.id, id, {
+            library: resolvedLibrary,
+            series: cached.series,
+            etag: cached.etag,
+          });
+          setLoadFailed(false);
+        } else {
+          const loadedSeries: Series[] = seriesResponse.data?.series || [];
+          const headers = seriesResponse.headers as Record<string, string | undefined> | undefined;
+          const etag = headers?.etag ?? headers?.ETag;
+          setSeriesList(loadedSeries);
+          setCachedLibrarySeries(user?.id, id, {
+            library: resolvedLibrary,
+            series: loadedSeries,
+            etag,
+          });
+          setLoadFailed(false);
+        }
       } catch (error) {
         console.error("Failed to load library data:", error);
         const status = (error as { response?: { status?: number } }).response?.status;
         if (currentLoad === loadSequenceRef.current) {
           if (status === 404) {
             // 라이브러리 정보 또는 시리즈 목록이 404면 "라이브러리 없음" 화면으로 보낸다.
+            invalidateCachedLibrarySeries(user?.id, id);
             setLibrary(null);
             setSeriesList([]);
             setLoadFailed(false);
-          } else {
-            // 같은 라이브러리의 백그라운드 갱신 실패는 기존 목록을 유지하고,
-            // 목록이 비어 있을 때만 재시도 안내를 띄운다.
+          } else if (status === 403) {
+            // 권한이 사라진 라이브러리는 캐시와 목록을 즉시 비우고 안내를 띄운다.
+            invalidateCachedLibrarySeries(user?.id, id);
+            setLibrary(null);
+            setSeriesList([]);
             setLoadFailed(true);
+          } else {
+            // 같은 라이브러리의 백그라운드 갱신 실패는 기존 목록을 유지하되
+            // 캐시된 화면 위에도 갱신 실패 안내를 표시한다.
+            setLoadFailed(true);
+            if (cached) {
+              setStatus({ type: "error", message: tRef.current("home.library.load_failed") });
+            }
           }
         }
       } finally {
@@ -148,7 +234,7 @@ export function LibraryPage() {
         }
       }
     },
-    [id],
+    [id, user?.id],
   );
 
   useEffect(() => {
@@ -175,15 +261,44 @@ export function LibraryPage() {
     // App의 전역 scroll-to-top effect가 끝난 다음 프레임에 복귀 스크롤을 적용한다.
     // StrictMode의 effect 재실행에서도 취소된 프레임은 storage를 소비하지 않는다.
     const frameId = window.requestAnimationFrame(() => {
-      const seriesId = takeReturnFocus("library", id);
-      const target = seriesId ? seriesCardRefs.current[seriesId] : null;
-      if (!target) return;
-
-      target.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "center" });
+      const seriesId = pendingReturnSeriesIdRef.current ?? takeReturnFocus("library", id);
+      if (!seriesId) return;
+      const target = seriesCardRefs.current[seriesId];
+      if (target) {
+        pendingReturnSeriesIdRef.current = null;
+        target.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "center" });
+        return;
+      }
+      const targetIndex = orderedSeriesList.findIndex((s) => s.id === seriesId);
+      if (targetIndex >= 0 && targetIndex >= visibleSeriesCount) {
+        pendingReturnSeriesIdRef.current = seriesId;
+        setVisibleSeriesCount(targetIndex + VISIBLE_SERIES_BATCH_SIZE);
+      } else {
+        pendingReturnSeriesIdRef.current = null;
+      }
     });
 
     return () => window.cancelAnimationFrame(frameId);
-  }, [id, isLoading, seriesList]);
+  }, [id, isLoading, seriesList, orderedSeriesList, visibleSeriesCount]);
+
+  useEffect(() => {
+    if (visibleSeriesCount >= sortedSeriesList.length) return;
+    const sentinel = loadMoreSentinelRef.current;
+    if (!sentinel || typeof IntersectionObserver !== "function") return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisibleSeriesCount((prev) =>
+            Math.min(sortedSeriesList.length, prev + VISIBLE_SERIES_BATCH_SIZE),
+          );
+        }
+      },
+      { rootMargin: "600px" },
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [visibleSeriesCount, sortedSeriesList.length]);
 
   // 스캔 중일 때 시리즈 목록 실시간 폴링
   // - isScanning: 이 페이지에서 직접 스캔 버튼을 눌렀을 때 (libraryAPI.scan은 동기 블로킹이므로 스토어 갱신 없음)
@@ -339,9 +454,32 @@ export function LibraryPage() {
         scrollReleaseTimeoutRef.current = null;
       }, reducedMotion ? 0 : INDEX_SCROLL_LOCK_MS);
     } else {
-      scrollingToGroupRef.current = null;
+      const startIndex = groupStartIndexMap.get(groupKey);
+      if (startIndex !== undefined) {
+        pendingScrollGroupRef.current = groupKey;
+        setVisibleSeriesCount((prev) => Math.max(prev, startIndex + VISIBLE_SERIES_BATCH_SIZE));
+      } else {
+        scrollingToGroupRef.current = null;
+      }
     }
   };
+
+  useEffect(() => {
+    const pendingKey = pendingScrollGroupRef.current;
+    if (!pendingKey) return;
+    const target = sectionRefs.current[pendingKey];
+    if (!target) return;
+    pendingScrollGroupRef.current = null;
+    const reducedMotion = prefersReducedMotion();
+    target.scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth", block: "start" });
+    if (scrollReleaseTimeoutRef.current !== null) {
+      window.clearTimeout(scrollReleaseTimeoutRef.current);
+    }
+    scrollReleaseTimeoutRef.current = window.setTimeout(() => {
+      scrollingToGroupRef.current = null;
+      scrollReleaseTimeoutRef.current = null;
+    }, reducedMotion ? 0 : INDEX_SCROLL_LOCK_MS);
+  }, [visibleGroupedSeriesList]);
 
   useEffect(() => {
     if (groupedSeriesList.length === 0) {
@@ -732,7 +870,7 @@ export function LibraryPage() {
                 ref={seriesGridRef}
                 className={styles.seriesGrid}
               >
-                {groupedSeriesList.map((group) => (
+                {visibleGroupedSeriesList.map((group) => (
                   <Fragment key={group.key}>
                     {group.items.map((series, index) => {
                       const displayContext = getSeriesDisplayContext(series.path, library.paths);
@@ -771,6 +909,13 @@ export function LibraryPage() {
                     })}
                   </Fragment>
                 ))}
+                {visibleSeriesCount < sortedSeriesList.length && (
+                  <div
+                    ref={loadMoreSentinelRef}
+                    aria-hidden="true"
+                    style={{ gridColumn: "1 / -1", height: 1 }}
+                  />
+                )}
               </div>
             </div>
           )}

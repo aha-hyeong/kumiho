@@ -256,12 +256,19 @@ export const libraryAPI = {
       .then((res) => res.data),
   delete: (id: string) => api.delete(`/libraries/${id}`),
   updateOrder: (ids: string[]) => api.put("/libraries/order", ids),
-  getSeries: (libraryId: string) => api.get(`/libraries/${libraryId}/series`),
+  getSeries: (libraryId: string, options?: { etag?: string }) =>
+    api.get(`/libraries/${libraryId}/series`, {
+      headers: options?.etag ? { "If-None-Match": options.etag } : undefined,
+      validateStatus: (status) => status === 200 || status === 304,
+    }),
 };
 
 // Series API
 export const seriesAPI = {
-  getHome: (section: "updated" | "liked") => api.get<{ updated_series: Series[]; liked_series: Series[] }>("/series/home", { params: { section } }),
+  getHome: (section?: "updated" | "liked") =>
+    api.get<{ updated_series: Series[]; liked_series: Series[] }>("/series/home", {
+      params: section ? { section } : undefined,
+    }),
   get: (id: string) => api.get(`/series/${id}`),
   getVolumes: (seriesId: string) => api.get(`/series/${seriesId}/volumes`),
   getChapters: (seriesId: string) => api.get<{ chapters: Chapter[] }>(`/series/${seriesId}/chapters`),

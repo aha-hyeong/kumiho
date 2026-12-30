@@ -9,7 +9,7 @@ import { HorizontalDragScroll } from "../components/common/HorizontalDragScroll"
 import { Sidebar } from "../components/Sidebar";
 import { SeriesCard } from "../components/SeriesCard";
 import type { Series, Volume, LibraryType } from "../types/series";
-import { parseSupportedExtension, type ExtensionBadge } from "../utils/extension";
+import { normalizeExtensionBadge, parseSupportedExtension, type ExtensionBadge } from "../utils/extension";
 import styles from "./Home.module.css";
 
 interface RecentProgress {
@@ -133,8 +133,21 @@ export function HomePage() {
           const series = section === "updated" ? res.data.updated_series || [] : res.data.liked_series || [];
           if (section === "updated") setUpdatedSeries(series);
           else setLikedSeries(series);
-          // Badge lookup is deliberately deferred until the cards are visible.
-          const ids = [...new Set(series.map((s) => s.id))].filter((id) => {
+          const preResolvedMap: Partial<Record<string, ExtensionBadge>> = {};
+          const unresolvedIds: string[] = [];
+          for (const item of series) {
+            const parsed = normalizeExtensionBadge(item.extension) ?? parseSupportedExtension(item.extension);
+            if (parsed) {
+              preResolvedMap[item.id] = parsed;
+            } else {
+              unresolvedIds.push(item.id);
+            }
+          }
+          if (Object.keys(preResolvedMap).length > 0) {
+            setHomeSeriesExtensionMap((previous) => ({ ...previous, ...preResolvedMap }));
+          }
+          // Badge lookup is only needed for series whose DB extension is not already populated.
+          const ids = [...new Set(unresolvedIds)].filter((id) => {
             if (!requestedExtensions.has(id)) return true;
             sharedExtensions.add(id);
             return false;

@@ -9,8 +9,25 @@ import (
 	"strconv"
 	"strings"
 
-	_ "github.com/mattn/go-sqlite3"
+	"github.com/mattn/go-sqlite3"
 )
+
+// sqliteDriverName 연결마다 필요한 PRAGMA를 적용하는 SQLite 드라이버
+const sqliteDriverName = "sqlite3_kumiho"
+
+// walSizeLimitBytes 체크포인트가 끝난 뒤 디스크에 남겨 둘 WAL 파일의 최대 크기 (64MB)
+const walSizeLimitBytes = 64 << 20
+
+func init() {
+	sql.Register(sqliteDriverName, &sqlite3.SQLiteDriver{
+		ConnectHook: func(conn *sqlite3.SQLiteConn) error {
+			// journal_size_limit은 연결마다 따로 적용되고 DSN으로 지정할 수 없다.
+			// 풀이 새로 여는 모든 연결에 적용되도록 연결 시점에 설정한다.
+			_, err := conn.Exec(fmt.Sprintf("PRAGMA journal_size_limit = %d", walSizeLimitBytes), nil)
+			return err
+		},
+	})
+}
 
 var DB *sql.DB
 
@@ -43,7 +60,7 @@ func Connect(dbPath string) error {
 	}
 
 	var err error
-	DB, err = sql.Open("sqlite3", dbPath+"?_foreign_keys=on&_busy_timeout=30000&_journal_mode=WAL")
+	DB, err = sql.Open(sqliteDriverName, dbPath+"?_foreign_keys=on&_busy_timeout=30000&_journal_mode=WAL&_synchronous=NORMAL")
 	if err != nil {
 		return fmt.Errorf("failed to open database: %w", err)
 	}
@@ -75,7 +92,7 @@ func Close() error {
 // 마이그레이션 버전 관리
 // ============================================================
 
-const latestMigrationVersion = 48
+const latestMigrationVersion = 49
 
 // getMigrationVersion server_settings에서 현재 마이그레이션 버전 조회
 func getMigrationVersion() int {
@@ -563,6 +580,7 @@ func Migrate() error {
 	}
 	if newContentTables {
 		schema += seriesMetricsIndexesSQL
+		schema += volumesParentIndexSQL
 	}
 
 	if _, err := DB.Exec(schema); err != nil {
@@ -647,6 +665,7 @@ func Migrate() error {
 		{46, "Home 썸네일 DB 캐시 버전 추가", migrateThumbnailVersions},
 		{47, "시리즈 자동 커버 페이지 캐시 추가", migrateSeriesCoverPage},
 		{48, "시리즈 집계용 커버링 인덱스 추가", migrateSeriesMetricsIndexes},
+		{49, "볼륨 부모 ID 커버링 인덱스 추가", migrateVolumesParentIndex},
 	}
 
 	// 필요한 마이그레이션만 실행
