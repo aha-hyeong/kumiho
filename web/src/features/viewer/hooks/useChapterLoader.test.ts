@@ -246,3 +246,85 @@ describe("Viewer swipe settings initialization", () => {
     expect(useViewerStore.getState().settings.swipeDirection).toBe("rtl");
   });
 });
+
+describe("Viewer page size analysis", () => {
+  const unreadable = [
+    { page_number: 1, width: 1800, height: 1200 },
+    { page_number: 2, width: 0, height: 0 },
+  ];
+  const measured = [unreadable[0], { page_number: 2, width: 900, height: 1300 }];
+  const initWithPages = (chapterId: string, pages: unknown[]) => ({ data: { ...initFor(chapterId, "A").data, pages } });
+  const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 30)); });
+  const setMode = (mode: "single" | "vertical") => act(() => useViewerStore.getState().setReadingMode(mode));
+
+  beforeEach(() => {
+    api.analyze.mockResolvedValue({ data: { analyzed_count: 1, total_pages: 2 } });
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+  });
+
+  it.each(["vertical", "single"] as const)("asks once per chapter when a page size can never be read (%s before opening)", async (mode) => {
+    setMode(mode);
+    api.init.mockResolvedValue(initWithPages("a", unreadable));
+    api.pages.mockResolvedValue({ data: { pages: unreadable } });
+    const { result } = renderHook(() => useChapterLoader({ chapterId: "a" }));
+    await waitLoaded(result);
+    await settle();
+    expect(api.analyze).toHaveBeenCalledTimes(1);
+    expect(result.current.pageMetaMap.get(1)?.isWide).toBe(true);
+
+    setMode("vertical");
+    setMode("single");
+    await settle();
+    expect(api.analyze).toHaveBeenCalledTimes(1);
+  });
+
+  it("tries again on a mode change after a failed request, without looping", async () => {
+    api.init.mockResolvedValue(initWithPages("a", unreadable));
+    api.analyze.mockRejectedValue(new Error("offline"));
+    const { result } = renderHook(() => useChapterLoader({ chapterId: "a" }));
+    await waitLoaded(result);
+    await settle();
+    expect(api.analyze).toHaveBeenCalledTimes(1);
+
+    api.analyze.mockResolvedValue({ data: { analyzed_count: 1, total_pages: 2 } });
+    api.pages.mockResolvedValue({ data: { pages: measured } });
+    setMode("vertical");
+    setMode("single");
+    await settle();
+    expect(api.analyze).toHaveBeenCalledTimes(2);
+    expect(result.current.pageMetaMap.get(2)?.width).toBe(900);
+  });
+
+  it("asks again after loading when the new sizes could not be fetched", async () => {
+    setMode("single");
+    api.init.mockResolvedValue(initWithPages("a", unreadable));
+    api.pages.mockRejectedValueOnce(new Error("offline"));
+    api.pages.mockResolvedValue({ data: { pages: measured } });
+    const { result } = renderHook(() => useChapterLoader({ chapterId: "a" }));
+    await waitLoaded(result);
+    await settle();
+    expect(api.analyze).toHaveBeenCalledTimes(2);
+    expect(result.current.pageMetaMap.get(2)?.width).toBe(900);
+  });
+
+  it("does not put a late result of the previous chapter on the next one", async () => {
+    let finishAnalyze!: () => void;
+    api.init.mockImplementation((id: string) => Promise.resolve(initWithPages(id, id === "a" ? unreadable : measured)));
+    api.pages.mockResolvedValue({ data: { pages: unreadable } });
+    api.analyze.mockReturnValueOnce(new Promise((resolve) => {
+      finishAnalyze = () => resolve({ data: { analyzed_count: 0, total_pages: 2 } });
+    }));
+    const { result, rerender } = renderHook(({ chapterId }) => useChapterLoader({ chapterId }), { initialProps: { chapterId: "a" } });
+    await waitLoaded(result);
+    await settle();
+    expect(api.analyze).toHaveBeenCalledTimes(1);
+
+    rerender({ chapterId: "b" });
+    await waitFor(() => expect(result.current.chapter?.id).toBe("b"));
+    await waitLoaded(result);
+    finishAnalyze();
+    await settle();
+    expect(result.current.pageMetaMap.get(2)?.width).toBe(900);
+    expect(api.analyze).toHaveBeenCalledTimes(1);
+  });
+});

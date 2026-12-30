@@ -11,6 +11,7 @@ import type { PageMeta } from "../types";
 import type { ReadingDirection, ReadingMode, SubPage } from "../../../stores/viewerStore";
 import {
   getDisplayPages,
+  getInitialSubPage,
   getNextNavState,
   getNextTargetPage,
   getPrevNavState,
@@ -271,6 +272,15 @@ export function useViewerNavigation({
     routeIsIncognito,
   ]);
 
+  // Home/End: 펼침 페이지로 가면 첫 반쪽부터 보여 준다.
+  const jumpToPage = useCallback(
+    (page: number) => {
+      goToPage(page);
+      if (readingMode === "single") setSubPage(getInitialSubPage(page, pageMetaMap, readingDirection));
+    },
+    [goToPage, readingMode, readingDirection, pageMetaMap, setSubPage],
+  );
+
   // 뒤로가기
   const handleBack = useCallback(() => {
     saveProgress();
@@ -362,11 +372,11 @@ export function useViewerNavigation({
           break;
         case "Home":
           e.preventDefault();
-          goToPage(1);
+          jumpToPage(1);
           break;
         case "End":
           e.preventDefault();
-          goToPage(totalPages);
+          jumpToPage(totalPages);
           break;
         case "Escape":
           if (isSettingsOpen) {
@@ -387,7 +397,7 @@ export function useViewerNavigation({
     keyboardDirection,
     handleNext,
     handlePrev,
-    goToPage,
+    jumpToPage,
     totalPages,
     isSettingsOpen,
     closeSettings,

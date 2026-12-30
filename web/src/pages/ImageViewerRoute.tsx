@@ -19,6 +19,7 @@ import {
   useAdjacentChapters,
   useProgress,
   useViewerNavigation,
+  useInitialSubPage,
   useVerticalScroll,
   ViewerHeader,
   ViewerFooter,
@@ -110,14 +111,13 @@ export function ImageViewerRoute({ loaderData }: { loaderData: UseChapterLoaderR
   const viewerContentRef = useRef<HTMLDivElement>(null);
   const isRestoreSettled = settledRestoreChapterId === chapterId;
 
-  // subPage 초기화/재계산: 챕터/페이지/모드/방향/메타 변경 시 일관 처리
-  useLayoutEffect(() => {
-    if (settings.readingMode === "single") {
-      setSubPage(getInitialSubPage(currentPage, pageMetaMap, settings.readingDirection));
-    } else {
-      setSubPage(null);
-    }
-  }, [chapterId, currentPage, settings.readingMode, settings.readingDirection, pageMetaMap, setSubPage]);
+  useInitialSubPage({
+    chapterId,
+    currentPage,
+    readingMode: settings.readingMode,
+    readingDirection: settings.readingDirection,
+    pageMetaMap,
+  });
 
   // goToPage 래퍼: 페이지 점프 시 wide 이미지면 subPage도 설정
   const goToPageWithSubPage = useCallback(
